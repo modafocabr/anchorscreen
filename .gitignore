@@ -1,0 +1,13 @@
+# Local notes, never committed
+CLAUDE.md
+.claude/
+
+# Runtime data and secrets (created on the Pi)
+anchorscreen.env
+sk-token
+*.db
+*.db-*
+
+# Python
+__pycache__/
+*.pyc
