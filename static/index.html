@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Âncora · Sailing Utopia</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #070b10;
+    --panel: #0f151d;
+    --panel-2: #141c26;
+    --line: #1f2a36;
+    --grid: #1a232d;
+    --text: #eef2f6;
+    --text-2: #93a1b2;
+    --text-3: #5d6b7b;
+    --accent: #338ced;      /* trilha */
+    --ok: #2fb350;
+    --warn: #f2b544;
+    --bad: #e5484d;
+    --boat: #eef2f6;
+    --shadow: 0 0 0 1px var(--line) inset;
+    /* unidade de desenho: 1u = 1 px na DSI 800x480; cresce/encolhe com a tela */
+    --u: min(calc(100vw / 800), calc(100vh / 480));
+  }
+  @media (orientation: portrait) {
+    /* celular em pe e a meia tela da DSI (400x480) */
+    :root { --u: min(calc(100vw / 400), calc(100vh / 700)); }
+  }
+  [data-theme="night"] {
+    --bg: #000000;
+    --panel: #0a0101;
+    --panel-2: #100202;
+    --line: #2a0805;
+    --grid: #1c0503;
+    --text: #ff4a36;
+    --text-2: #a8261a;
+    --text-3: #8a2015;
+    --accent: #8f1d12;
+    --ok: #a8261a;
+    --warn: #ff4a36;
+    --bad: #ff4a36;
+    --boat: #ff4a36;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Inter", "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
+    overflow: hidden; user-select: none;
+  }
+  body.nocursor, body.nocursor * { cursor: none !important; }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  #app {
+    position: fixed; inset: 0; display: grid;
+    grid-template-columns: minmax(0, 444fr) minmax(0, 340fr);
+    grid-template-rows: calc(36 * var(--u)) minmax(0, 1fr);
+    column-gap: calc(8 * var(--u)); padding: 0 calc(8 * var(--u)) calc(6 * var(--u));
+  }
+
+  /* ---------- barra superior ---------- */
+  #top {
+    grid-column: 1 / -1; margin: 0 calc(-8 * var(--u)); min-width: 0;
+    display: flex; align-items: center; padding: 0 calc(10 * var(--u)) 0 calc(14 * var(--u)); gap: calc(10 * var(--u));
+    border-bottom: 1px solid var(--line);
+  }
+  .dot { width: calc(9 * var(--u)); height: calc(9 * var(--u)); border-radius: 50%; background: var(--text-3); flex: none; }
+  .dot.on { background: var(--ok); }
+  .brand { font-size: calc(13 * var(--u)); letter-spacing: .14em; font-weight: 700; }
+  #chips { flex: 1; display: flex; gap: calc(6 * var(--u)); justify-content: center; min-width: 0; overflow: hidden; }
+  .chip {
+    font-size: calc(10.5 * var(--u)); letter-spacing: .08em; font-weight: 700; color: var(--warn);
+    border: 1px solid currentColor; border-radius: calc(4 * var(--u)); padding: calc(2 * var(--u)) calc(6 * var(--u));
+    text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chip.bad { color: var(--bad); }
+  #clock { font-size: calc(15 * var(--u)); font-weight: 600; min-width: calc(48 * var(--u)); text-align: right; }
+  .ibtn {
+    width: calc(30 * var(--u)); height: calc(26 * var(--u)); border-radius: calc(6 * var(--u)); border: 1px solid var(--line); background: var(--panel);
+    color: var(--text-2); display: flex; align-items: center; justify-content: center; font-size: calc(12 * var(--u)); font-weight: 700; flex: none;
+  }
+
+  /* ---------- mapa ---------- */
+  #mapBox { position: relative; min-height: 0; min-width: 0; margin-top: calc(6 * var(--u)); }
+  #map { width: 100%; height: 100%; display: block; }
+  #mapNote {
+    position: absolute; left: 0; right: 0; bottom: calc(8 * var(--u)); text-align: center;
+    font-size: calc(12 * var(--u)); color: var(--text-2); pointer-events: none;
+  }
+
+  /* ---------- painel ---------- */
+  #side { display: flex; flex-direction: column; gap: calc(6 * var(--u)); min-height: 0; min-width: 0; margin-top: calc(6 * var(--u)); overflow-y: auto; scrollbar-width: none; }
+  #side::-webkit-scrollbar { display: none; }
+  .card { background: var(--panel); border-radius: calc(8 * var(--u)); box-shadow: var(--shadow); padding: calc(8 * var(--u)) calc(12 * var(--u)); position: relative; }
+  #status { padding-left: calc(16 * var(--u)); }
+  #status .mark { position: absolute; left: 0; top: 0; bottom: 0; width: calc(5 * var(--u)); border-radius: calc(8 * var(--u)) 0 0 calc(8 * var(--u)); background: var(--text-3); }
+  #stLabel { font-size: calc(22 * var(--u)); font-weight: 800; letter-spacing: .08em; }
+  #stText { font-size: calc(12 * var(--u)); color: var(--text-2); margin-top: calc(2 * var(--u)); min-height: calc(15 * var(--u)); }
+  #status.ok .mark { background: var(--ok); }      #status.ok #stLabel { color: var(--ok); }
+  #status.warn .mark { background: var(--warn); }  #status.warn #stLabel { color: var(--warn); }
+  #status.bad .mark { background: var(--bad); }    #status.bad #stLabel { color: var(--bad); }
+
+  #distCard .k, .tile .k { font-size: calc(10 * var(--u)); letter-spacing: .12em; color: var(--text-2); font-weight: 700; text-transform: uppercase; white-space: nowrap; }
+  #dist { font-size: calc(54 * var(--u)); font-weight: 700; line-height: 1; letter-spacing: -.03em; margin-top: calc(2 * var(--u)); }
+  #dist small { font-size: calc(18 * var(--u)); color: var(--text-2); font-weight: 600; letter-spacing: 0; margin-left: calc(3 * var(--u)); }
+  #bar { height: calc(8 * var(--u)); border-radius: calc(4 * var(--u)); background: var(--grid); margin-top: calc(8 * var(--u)); position: relative; overflow: hidden; }
+  #barFill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--ok); border-radius: calc(4 * var(--u)); transition: width .4s; }
+  #barWarn { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--warn); display: none; }
+  #barLbl { display: flex; justify-content: space-between; font-size: calc(10.5 * var(--u)); color: var(--text-3); margin-top: calc(3 * var(--u)); }
+
+  #tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: calc(6 * var(--u)); }
+  .tile { background: var(--panel); border-radius: calc(8 * var(--u)); box-shadow: var(--shadow); padding: calc(6 * var(--u)) calc(8 * var(--u)); min-width: 0; }
+  .tile .v { font-size: calc(20 * var(--u)); font-weight: 700; margin-top: calc(2 * var(--u)); white-space: nowrap; }
+  .tile .v small { font-size: calc(11 * var(--u)); color: var(--text-2); font-weight: 600; margin-left: calc(2 * var(--u)); }
+
+  #actions { display: grid; grid-template-columns: 1fr 1fr; gap: calc(6 * var(--u)); }
+  .btn {
+    min-height: calc(40 * var(--u)); border-radius: calc(8 * var(--u)); border: 1px solid var(--line); background: var(--panel-2);
+    font-size: calc(12.5 * var(--u)); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: calc(4 * var(--u)) calc(6 * var(--u));
+  }
+  .btn:active { filter: brightness(1.3); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.wide { grid-column: 1 / -1; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger { color: var(--bad); border-color: var(--bad); background: transparent; }
+  .btn.big { min-height: calc(64 * var(--u)); font-size: calc(18 * var(--u)); }
+  #silence { background: var(--bad); border-color: var(--bad); color: #fff; }
+  [data-theme="night"] .btn.primary, [data-theme="night"] #silence { background: #2a0805; border-color: var(--bad); color: var(--bad); }
+  #foot { display: flex; gap: calc(6 * var(--u)); align-items: center; }
+  #foot .btn { min-height: calc(28 * var(--u)); font-size: calc(10.5 * var(--u)); flex: 1; }
+  #ver { font-size: calc(9.5 * var(--u)); color: var(--text-3); }
+  body.alarm #foot { display: none; }  /* no alarme o espaco e do SILENCIAR */
+
+  /* ---------- alarme tocando: moldura piscando ---------- */
+  #alarmFrame { position: fixed; inset: 0; pointer-events: none; z-index: 15; display: none; box-shadow: 0 0 0 calc(6 * var(--u)) var(--bad) inset; }
+  body.alarm #alarmFrame { display: block; animation: blink 1s steps(2, start) infinite; }
+  [data-theme="night"] #alarmFrame { box-shadow: 0 0 0 calc(4 * var(--u)) var(--bad) inset; opacity: .7; } /* olho adaptado ao escuro */
+  body.alarm, body.alarm * { cursor: default !important; }  /* no alarme o ponteiro nunca some */
+  @keyframes blink { to { visibility: hidden; } }
+
+  /* ---------- sem conexao com o anchorscreen ---------- */
+  #nosig {
+    position: fixed; inset: calc(36 * var(--u)) 0 0 0; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.78); z-index: 20; flex-direction: column; gap: calc(6 * var(--u)); text-align: center; padding: calc(20 * var(--u));
+  }
+  #nosig.show { display: flex; }
+  #nosig .t1 { font-size: calc(22 * var(--u)); font-weight: 800; letter-spacing: .1em; color: var(--bad); }
+  #nosig .t2 { font-size: calc(13 * var(--u)); color: var(--text-2); }
+
+  /* ---------- janelas (confirmar, numero) ---------- */
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.7); z-index: 40; display: none; align-items: center; justify-content: center; }
+  #modal.show { display: flex; }
+  #mBox { background: var(--panel); box-shadow: var(--shadow), 0 calc(10 * var(--u)) calc(30 * var(--u)) rgba(0,0,0,.6); border-radius: calc(10 * var(--u));
+          padding: calc(16 * var(--u)) calc(18 * var(--u)); width: min(calc(420 * var(--u)), 92vw); }
+  #mTitle { font-size: calc(16 * var(--u)); font-weight: 800; letter-spacing: .06em; }
+  #mText { font-size: calc(13 * var(--u)); color: var(--text-2); margin-top: calc(6 * var(--u)); line-height: 1.4; }
+  #mNum { display: none; align-items: center; justify-content: center; gap: calc(6 * var(--u)); margin-top: calc(12 * var(--u)); }
+  #mNum.show { display: flex; }
+  #mNum .btn { min-width: calc(46 * var(--u)); }
+  #mVal { font-size: calc(36 * var(--u)); font-weight: 800; min-width: calc(110 * var(--u)); text-align: center; }
+  #mVal small { font-size: calc(14 * var(--u)); color: var(--text-2); margin-left: calc(3 * var(--u)); }
+  #mBtns { display: flex; gap: calc(8 * var(--u)); margin-top: calc(14 * var(--u)); }
+  #mBtns .btn { flex: 1; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: calc(14 * var(--u)); transform: translateX(-50%); z-index: 50; display: none;
+    background: var(--panel-2); border: 1px solid var(--bad); color: var(--text); border-radius: calc(8 * var(--u));
+    padding: calc(8 * var(--u)) calc(14 * var(--u)); font-size: calc(13 * var(--u)); max-width: 90vw;
+  }
+  #toast.show { display: block; }
+  #toast.good { border-color: var(--ok); }
+
+  /* ---------- retrato: mapa em cima, painel embaixo ---------- */
+  @media (orientation: portrait) {
+    #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: calc(36 * var(--u)) minmax(0, 46fr) minmax(0, 54fr); }
+    #top { grid-column: 1; }
+    .brand { display: none; }
+    #dist { font-size: calc(44 * var(--u)); }
+    /* alarme em pe (meia tela da DSI, celular): mapa menor e sem os quadrinhos, o SILENCIAR cabe */
+    body.alarm #app { grid-template-rows: calc(36 * var(--u)) minmax(0, 34fr) minmax(0, 66fr); }
+    body.alarm #tiles { display: none; }
+  }
+  #phoneBtn { width: auto; padding: 0 calc(7 * var(--u)); font-size: calc(10.5 * var(--u)); letter-spacing: .08em; text-decoration: line-through; }
+  #phoneBtn.on { color: var(--ok); border-color: var(--ok); text-decoration: none; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <span class="dot" id="dot" title="Signal K"></span>
+    <span class="brand">ÂNCORA</span>
+    <div id="chips"></div>
+    <button class="ibtn" id="phoneBtn" title="Tocar o alarme também neste aparelho" aria-label="Som neste aparelho">SOM</button>
+    <span id="clock" class="num">--:--</span>
+    <button class="ibtn" id="themeBtn" title="Tema: automático / dia / noite" aria-label="Tema">A</button>
+  </div>
+
+  <div id="mapBox">
+    <svg id="map" viewBox="-100 -100 200 200" preserveAspectRatio="xMidYMid meet" aria-label="Mapa do fundeio"></svg>
+    <div id="mapNote"></div>
+  </div>
+
+  <div id="side">
+    <div class="card" id="status"><div class="mark"></div>
+      <div id="stLabel">…</div>
+      <div id="stText"></div>
+    </div>
+
+    <div class="card" id="distCard">
+      <div class="k">Distância da âncora</div>
+      <div id="dist" class="num">--<small>m</small></div>
+      <div id="bar"><div id="barFill"></div><div id="barWarn"></div></div>
+      <div id="barLbl" class="num"><span>0</span><span id="barMax">raio --</span></div>
+    </div>
+
+    <div id="tiles">
+      <div class="tile"><div class="k">Rumo âncora</div><div class="v num" id="tBear">--</div></div>
+      <div class="tile"><div class="k">Cabo</div><div class="v num" id="tRode">--</div></div>
+      <div class="tile"><div class="k">Posição há</div><div class="v num" id="tGps">--</div></div>
+    </div>
+
+    <div id="actions"></div>
+
+    <div id="foot">
+      <button class="btn" id="testBtn">Testar som</button>
+      <span id="ver"></span>
+    </div>
+  </div>
+</div>
+
+<div id="alarmFrame"></div>
+<div id="nosig"><div class="t1" id="nosigH">SEM CONEXÃO</div><div class="t2" id="nosigT"></div></div>
+
+<div id="modal" role="dialog" aria-modal="true">
+  <div id="mBox">
+    <div id="mTitle"></div>
+    <div id="mText"></div>
+    <div id="mNum">
+      <button class="btn" data-d="-10">−10</button>
+      <button class="btn" data-d="-1">−1</button>
+      <div id="mVal" class="num"></div>
+      <button class="btn" data-d="1">+1</button>
+      <button class="btn" data-d="10">+10</button>
+    </div>
+    <div id="mBtns"><button class="btn" id="mCancel">Cancelar</button><button class="btn primary" id="mOk">OK</button></div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const NS = "http://www.w3.org/2000/svg";
+  const SUN = "☀", MOON = "☾";
+  const pad = (n) => String(n).padStart(2, "0");
+  const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } },
+                  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+  let st = null;          // ultimo estado do servidor
+  let track = [];         // [[lat, lon, t]]
+  let busy = false;
+
+  /* ---------------- cursor some parado (kiosk com mouse) ---------------- */
+  let curTimer = null;
+  const wakeCursor = () => {
+    document.body.classList.remove("nocursor");
+    clearTimeout(curTimer);
+    curTimer = setTimeout(() => { if (!document.body.classList.contains("alarm")) document.body.classList.add("nocursor"); }, 4000);
+  };
+  addEventListener("mousemove", wakeCursor, { passive: true });
+  wakeCursor();
+
+  /* ---------------- tema (auto pelo sol / dia / noite), igual ao windscreen ---------------- */
+  let themeMode = store.get("as-theme", "auto");
+  function sunElev(lat, lon, date) {
+    const r = Math.PI / 180, d = date || new Date();
+    const start = Date.UTC(d.getUTCFullYear(), 0, 1);
+    const N = Math.floor((d - start) / 864e5) + 1;
+    const hr = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+    const g = 2 * Math.PI / 365 * (N - 1 + (hr - 12) / 24);
+    const eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+    const de = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+    const ha = ((hr * 60 + eq + 4 * lon) / 4 - 180) * r;
+    const c = Math.sin(lat * r) * Math.sin(de) + Math.cos(lat * r) * Math.cos(de) * Math.cos(ha);
+    return Math.asin(Math.max(-1, Math.min(1, c))) / r;
+  }
+  function applyTheme() {
+    const q = new URLSearchParams(location.search).get("theme");
+    let night;
+    if (q) night = q === "night";
+    else if (themeMode === "day") night = false;
+    else if (themeMode === "night") night = true;
+    else { const p = (st && st.pos) || [40.7, 8.5]; night = sunElev(p[0], p[1]) < -4; }
+    const want = night ? "night" : "day";
+    if (document.documentElement.dataset.theme !== want) { document.documentElement.dataset.theme = want; drawMap(); }
+    $("themeBtn").textContent = themeMode === "auto" ? "A" : themeMode === "day" ? SUN : MOON;
+  }
+  $("themeBtn").onclick = () => {
+    themeMode = themeMode === "auto" ? "day" : themeMode === "day" ? "night" : "auto";
+    store.set("as-theme", themeMode); applyTheme();
+  };
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  /* ---------------- formatos ---------------- */
+  const m = (v) => (v == null || !isFinite(v)) ? "--" : Math.round(v).toString();
+  const ago = (s) => s == null ? "--" : s < 60 ? Math.round(s) + "<small>s</small>" : s < 3600 ? Math.round(s / 60) + "<small>min</small>" : Math.round(s / 3600) + "<small>h</small>";
+  function setHTML(id, html) { const e = $(id); if (e.innerHTML !== html) e.innerHTML = html; } // so texto nosso, nunca dado de fora
+
+  /* ---------------- mapa (SVG, sem internet) ----------------
+     Coordenadas locais em metros com a ancora no centro (norte pra cima). */
+  const map = $("map");
+  function el(tag, attrs, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    (parent || map).appendChild(e); return e;
+  }
+  function toXY(p, c) {
+    const R = 6371008.8, r = Math.PI / 180;
+    return [(p[1] - c[1]) * r * R * Math.cos(c[0] * r), -(p[0] - c[0]) * r * R];
+  }
+  function niceStep(span) {
+    for (const s of [5, 10, 20, 25, 50, 100, 200, 250, 500]) if (span / s <= 4) return s;
+    return 1000;
+  }
+  function drawMap() {
+    while (map.firstChild) map.removeChild(map.firstChild);
+    const note = $("mapNote");
+    if (!st || !st.pos && !st.anchor) { note.textContent = "sem posição do GPS"; return; }
+    const center = st.anchor || st.pos;
+    const boat = st.pos ? toXY(st.pos, center) : null;
+    let span = 30;
+    if (st.max_radius) span = Math.max(span, st.max_radius * 1.2);
+    if (boat) span = Math.max(span, Math.hypot(boat[0], boat[1]) * 1.15);
+    for (const p of track) { const q = toXY(p, center); span = Math.max(span, Math.hypot(q[0], q[1]) * 1.1); }
+    span = Math.min(span, 5000);
+    map.setAttribute("viewBox", [-span, -span, 2 * span, 2 * span].join(" "));
+    const k = span / 100;   // espessuras e textos proporcionais ao zoom
+    // aneis de escala
+    const step = niceStep(span);
+    for (let r = step; r <= span * 1.42; r += step) {
+      el("circle", { cx: 0, cy: 0, r, fill: "none", stroke: css("--grid"), "stroke-width": 0.6 * k });
+      if (st.max_radius && Math.abs(r - st.max_radius) < st.max_radius * 0.12) continue;
+      const t = el("text", { x: 0, y: -r - 1.2 * k, "text-anchor": "middle", "font-size": 4.2 * k, fill: css("--text-3") });
+      t.textContent = r + " m";
+    }
+    el("line", { x1: 0, y1: -span, x2: 0, y2: span, stroke: css("--grid"), "stroke-width": 0.4 * k });
+    el("line", { x1: -span, y1: 0, x2: span, y2: 0, stroke: css("--grid"), "stroke-width": 0.4 * k });
+    const n = el("text", { x: 0, y: -span + 6 * k, "text-anchor": "middle", "font-size": 6 * k, "font-weight": 700, fill: css("--text-2") });
+    n.textContent = "N";
+    if (st.anchor) {
+      if (st.warn_radius) el("circle", { cx: 0, cy: 0, r: st.warn_radius, fill: "none", stroke: css("--warn"), "stroke-width": 0.8 * k, "stroke-dasharray": (3 * k) + " " + (2 * k), opacity: .8 });
+      if (st.max_radius) el("circle", { cx: 0, cy: 0, r: st.max_radius, fill: css("--bad"), "fill-opacity": 0.06, stroke: css("--bad"), "stroke-width": 1.2 * k });
+      if (track.length > 1 || (track.length && boat)) {
+        const pts = track.map((p) => toXY(p, center));
+        if (boat) pts.push(boat);
+        el("polyline", { points: pts.map((q) => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" "), fill: "none",
+                         stroke: css("--accent"), "stroke-width": 0.9 * k, "stroke-linejoin": "round", opacity: .85 });
+      }
+      if (boat) el("line", { x1: 0, y1: 0, x2: boat[0], y2: boat[1], stroke: css("--text-3"), "stroke-width": 0.7 * k, "stroke-dasharray": (1.5 * k) + " " + (1.5 * k) });
+      // ancora: simbolo simples
+      const g = el("g", { transform: "translate(0,0) scale(" + k + ")" });
+      el("circle", { cx: 0, cy: -4, r: 1.6, fill: "none", stroke: css("--text"), "stroke-width": 0.9 }, g);
+      el("line", { x1: 0, y1: -2.4, x2: 0, y2: 4.5, stroke: css("--text"), "stroke-width": 0.9 }, g);
+      el("line", { x1: -2.6, y1: -0.8, x2: 2.6, y2: -0.8, stroke: css("--text"), "stroke-width": 0.9 }, g);
+      el("path", { d: "M -4 2 Q 0 7 4 2", fill: "none", stroke: css("--text"), "stroke-width": 0.9 }, g);
+      note.textContent = st.max_radius ? "" : "fundeio incompleto: falta definir o raio";
+    } else {
+      note.textContent = "âncora não marcada";
+    }
+    if (boat) {
+      el("circle", { cx: boat[0], cy: boat[1], r: 4.5 * k, fill: css("--boat"), "fill-opacity": .18 });
+      el("circle", { cx: boat[0], cy: boat[1], r: 2.2 * k, fill: css("--boat") });
+    }
+  }
+  addEventListener("resize", drawMap);
+
+  /* ---------------- painel ---------------- */
+  function chip(text, bad) {
+    const c = document.createElement("span");
+    c.className = "chip" + (bad ? " bad" : "");
+    c.textContent = text; c.title = text;
+    return c;
+  }
+  function renderChips() {
+    const box = $("chips"), list = [];
+    if (!st.sk.connected) list.push(["Signal K fora do ar", true]);
+    else if (st.sk.auth) list.push(["Signal K pede login (token)", true]);
+    if (st.sk.connected && st.sk.plugin === false) list.push(["Plugin de âncora não encontrado", true]);
+    if (!st.sound.ok) list.push(["Sem som no Pi", true]);
+    if (phoneOn && !phoneUnlocked) list.push(["Toque na tela para liberar o som", false]);
+    if (st.sound.testing) list.push(["Testando som", false]);
+    const sig = JSON.stringify(list);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(...list.map(([t, b]) => chip(t, b)));
+  }
+  function statusOf() {
+    // "sem som no Pi" aparece no texto, mas nao tira a orientacao do fundeio da tela
+    const causes = (st.causes || []).filter((c) => c.id !== "no_sound");
+    const worst = causes.reduce((a, c) => (!a || c.rank > a.rank ? c : a), null);
+    if (worst && worst.rank >= 3) return ["bad", worst.kind === "fault" ? "FALHA" : "ALARME", causes];
+    if (worst) return ["warn", worst.kind === "fault" ? "FALHA" : "AVISO", causes];
+    if (!st.anchor) return ["", "SEM ÂNCORA", causes];
+    if (!st.max_radius) return ["warn", "INCOMPLETO", causes];
+    return ["ok", "FUNDEADO", causes];
+  }
+  function renderStatus() {
+    const [cls, label, causes] = statusOf();
+    $("status").className = "card " + cls;
+    $("stLabel").textContent = label;
+    let text;
+    if (causes.length) text = causes.map((c) => c.text + (c.silenced ? " (silenciado)" : !c.sound && c.id !== "no_sound" ? " (som desligado em outro app)" : "")).join(" · ");
+    else if (!st.anchor) text = "Solte a âncora para começar a vigiar.";
+    else if (!st.max_radius) text = "Dê ré, estique a corrente e use " + radiusLabel().toUpperCase() + " (ou defina o raio). Sem raio, o plugin toca um alarme depois de alguns minutos (10 por padrão).";
+    else text = "Tudo certo. Vigiando.";
+    const ns = (st.causes || []).find((c) => c.id === "no_sound");
+    if (ns) { text += " · " + ns.text; if (cls === "ok") $("status").className = "card warn"; }
+    $("stText").textContent = text;
+    document.body.classList.toggle("alarm", !!st.sounding);
+  }
+  function renderNumbers() {
+    const d = st.distance, r = st.max_radius;
+    setHTML("dist", m(d) + "<small>m</small>");
+    const fill = $("barFill"), warn = $("barWarn");
+    if (st.anchor && r && d != null) {
+      const pct = Math.min(100, d / r * 100);
+      fill.style.width = pct + "%";
+      fill.style.background = d > r ? css("--bad") : (st.warn_radius && d > st.warn_radius) ? css("--warn") : css("--ok");
+      if (st.warn_radius) { warn.style.display = "block"; warn.style.left = Math.min(100, st.warn_radius / r * 100) + "%"; }
+      else warn.style.display = "none";
+      $("barMax").textContent = "raio " + m(r) + " m";
+    } else {
+      fill.style.width = "0"; warn.style.display = "none";
+      $("barMax").textContent = st.anchor ? "raio não definido" : "raio --";
+    }
+    setHTML("tBear", st.bearing == null ? "--" : String(Math.round(st.bearing) % 360).padStart(3, "0") + "<small>°</small>");
+    setHTML("tRode", st.rode == null ? "<small>não informado</small>" : m(st.rode) + "<small>m</small>");
+    setHTML("tGps", ago(st.pos_age));
+  }
+  function button(label, cls, fn, always) {
+    const b = document.createElement("button");
+    b.className = "btn " + (cls || ""); b.textContent = label; b.onclick = fn; b.disabled = busy && !always;
+    return b;
+  }
+  const radiusLabel = () => st && st.radius_margin > 0 ? "Raio = dist. + " + Math.round(st.radius_margin) + " m" : "Raio = distância";
+  function renderActions() {
+    const box = $("actions"), list = [];
+    const sig = [!!st.sounding, !!st.anchor, !!st.max_radius, busy, !!st.pos, st.radius_margin].join();
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    if (st.sounding) list.push(button("Silenciar", "wide big", silence, true));
+    if (!st.anchor) {
+      list.push(button("Soltar âncora", "wide big primary", askDrop));
+    } else {
+      list.push(button(radiusLabel(), st.max_radius ? "" : "primary", radiusFromDistance));
+      list.push(button("Definir raio", "", askRadius));
+      list.push(button("Cabo solto", "", askRode));
+      list.push(button("Levantar âncora", "danger", askRaise));
+    }
+    if (st.sounding) list[0].id = "silence";
+    box.replaceChildren(...list);
+  }
+  function render() {
+    if (!st) return;
+    $("dot").classList.toggle("on", !!st.sk.connected);
+    renderChips(); renderStatus(); renderNumbers(); renderActions(); drawMap(); applyTheme();
+    phoneAlarm(st.sounding);
+    $("ver").textContent = "v" + st.v;
+  }
+
+  /* ---------------- comandos ---------------- */
+  let toastTimer = null;
+  function toast(text, good) {
+    const t = $("toast");
+    t.textContent = text; t.className = "show" + (good ? " good" : "");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "", good ? 2500 : 6000);
+  }
+  async function cmd(path, body, okText, always) {
+    if (busy && !always) return false;
+    const mine = !always;
+    if (mine) { busy = true; if (st) { $("actions").dataset.sig = ""; renderActions(); } }
+    try {
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Anchorscreen": "1" },
+                                    body: JSON.stringify(body || {}) });
+      let j = {};
+      try { j = await r.json(); } catch (e) {}
+      if (!r.ok || !j.ok) { toast("Não deu: " + (j.error || ("HTTP " + r.status))); return false; }
+      if (okText) toast(okText, true);
+      return true;
+    } catch (e) {
+      toast("Não deu: sem conexão com o anchorscreen"); return false;
+    } finally {
+      if (mine) { busy = false; if (st) { $("actions").dataset.sig = ""; renderActions(); } }
+    }
+  }
+  const silence = () => {
+    stopPhoneAlarm();
+    const re = st && st.silence_rearm > 0 ? " (toca de novo se afastar mais " + Math.round(st.silence_rearm) + " m; falhas, depois de " + Math.round(st.silence_fault / 60) + " min)" : "";
+    return cmd("/api/silence", {}, "Silenciado até voltar ao normal" + re + ". Outros apps do Signal K não são silenciados.", true);
+  };
+  const radiusFromDistance = () => cmd("/api/radius", {}, "Raio ajustado: " + radiusLabel().toLowerCase());
+  async function askDrop() {
+    if (await confirmBox("Soltar âncora", "Marca a âncora na posição atual da proa. Depois de esticar a corrente, ajuste o raio."))
+      if (await cmd("/api/drop", {}, "Âncora marcada")) loadTrack();
+  }
+  async function askRadius() {
+    const start = st.max_radius || Math.max(10, Math.round(((st.distance || 20) + 10) / 5) * 5);
+    const v = await numberBox("Raio do alarme", "Distância da âncora a partir da qual o alarme toca.", start, 5, 500);
+    if (v != null) cmd("/api/radius", { radius: v }, "Raio de " + v + " m");
+  }
+  async function askRode() {
+    const v = await numberBox("Cabo solto", "Comprimento de corrente/cabo na água. O plugin calcula o raio a partir dele.", st.rode || 30, 1, 200);
+    if (v != null) cmd("/api/rode", { length: v }, v + " m de cabo");
+  }
+  async function askRaise() {
+    if (await confirmBox("Levantar âncora", "O alarme para de vigiar. Confirma?", "Levantar"))
+      cmd("/api/raise", { confirm: true }, "Âncora levantada");
+  }
+  $("testBtn").onclick = () => cmd("/api/sound-test", {}, "Tocando o alarme por 5 s no Pi");
+
+  /* ---------------- janelas (sem teclado na DSI: tudo com botao) ---------------- */
+  let modalDone = null, modalVal = 0, modalMin = 0, modalMax = 0;
+  function openModal(title, text, num, okLabel) {
+    $("mTitle").textContent = title; $("mText").textContent = text;
+    $("mNum").classList.toggle("show", num);
+    $("mOk").textContent = okLabel || "OK";
+    $("modal").classList.add("show");
+    return new Promise((res) => { modalDone = res; });
+  }
+  function closeModal(v) { $("modal").classList.remove("show"); const f = modalDone; modalDone = null; if (f) f(v); }
+  function showVal() { $("mVal").innerHTML = modalVal + "<small>m</small>"; }
+  function confirmBox(title, text, okLabel) { return openModal(title, text, false, okLabel); }
+  function numberBox(title, text, start, lo, hi) {
+    modalMin = lo; modalMax = hi; modalVal = Math.min(hi, Math.max(lo, Math.round(start))); showVal();
+    return openModal(title, text, true).then((ok) => ok ? modalVal : null);
+  }
+  for (const b of document.querySelectorAll("#mNum .btn")) b.onclick = () => {
+    modalVal = Math.min(modalMax, Math.max(modalMin, modalVal + Number(b.dataset.d))); showVal();
+  };
+  $("mOk").onclick = () => closeModal(true);
+  $("mCancel").onclick = () => closeModal(false);
+  $("modal").onclick = (e) => { if (e.target === $("modal")) closeModal(false); };
+  addEventListener("keydown", (e) => { if (e.key === "Escape" && modalDone) closeModal(false); });
+
+  /* ---------------- alarme tambem no celular/tablet ----------------
+     So enquanto a pagina estiver aberta e o aparelho acordado (sem push: isso vem depois). O
+     navegador so libera audio depois de um toque, por isso o botao. No proprio Pi nao: ele ja toca. */
+  const onPi = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(location.hostname);
+  let phoneOn = !onPi && store.get("as-phone", "0") === "1";
+  let phoneUnlocked = false, actx = null, phoneTimer = null, phoneKind = null;
+  if (onPi) $("phoneBtn").style.display = "none";
+  function phoneBtnRender() {
+    $("phoneBtn").classList.toggle("on", phoneOn);
+    $("phoneBtn").title = phoneOn ? "Som neste aparelho: ligado" : "Som neste aparelho: desligado";
+  }
+  function unlockAudio() {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === "suspended") actx.resume();
+      phoneUnlocked = true;
+    } catch (e) { phoneUnlocked = false; }
+  }
+  $("phoneBtn").onclick = () => {
+    if (!phoneOn) { phoneOn = true; unlockAudio(); beep(1500, 0.12, 0); toast("Este aparelho também toca o alarme (com a página aberta e a tela ligada)", true); }
+    else if (!phoneUnlocked) { unlockAudio(); }
+    else { phoneOn = false; stopPhoneAlarm(); toast("Som neste aparelho desligado", true); }
+    store.set("as-phone", phoneOn ? "1" : "0"); phoneBtnRender(); if (st) renderChips();
+  };
+  addEventListener("pointerdown", () => { if (phoneOn && !phoneUnlocked) { unlockAudio(); if (st) renderChips(); } }, { passive: true });
+  function beep(freq, dur, at) {
+    if (!actx) return;
+    const t = actx.currentTime + (at || 0), o = actx.createOscillator(), g = actx.createGain();
+    o.type = "square"; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, t + 0.01);
+    g.gain.setValueAtTime(0.5, t + dur - 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function phonePattern(kind) {
+    if (kind === "alarm") { for (let i = 0; i < 4; i++) { beep(2400, 0.2, i * 0.44); beep(1800, 0.2, i * 0.44 + 0.22); } }
+    else if (kind === "fault") { beep(1200, 0.5, 0); beep(700, 0.5, 0.6); }
+    else { beep(1500, 0.12, 0); beep(1500, 0.12, 0.22); }
+    if (navigator.vibrate) navigator.vibrate(kind === "warn" ? [150, 100, 150] : [600, 200, 600, 200, 600]);
+  }
+  function stopPhoneAlarm() { clearInterval(phoneTimer); phoneTimer = null; phoneKind = null; if (navigator.vibrate) navigator.vibrate(0); }
+  function phoneAlarm(kind) {
+    if (!phoneOn || !phoneUnlocked || !kind) { stopPhoneAlarm(); return; }
+    if (kind === phoneKind) return;
+    stopPhoneAlarm(); phoneKind = kind;
+    phonePattern(kind);
+    phoneTimer = setInterval(() => phonePattern(kind), kind === "warn" ? 2500 : 2000);
+  }
+  phoneBtnRender();
+
+  /* ---------------- trilha ---------------- */
+  let lastTrackT = null;
+  async function loadTrack() {
+    try {
+      const r = await fetch("/api/track", { cache: "no-store" });
+      const j = await r.json();
+      track = Array.isArray(j.track) ? j.track : [];
+      drawMap();
+    } catch (e) {}
+  }
+
+  /* ---------------- relogio ---------------- */
+  function tickClock() {
+    const d = new Date();
+    $("clock").textContent = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    if (st) applyTheme();
+  }
+  setInterval(tickClock, 10000);
+
+  /* ---------------- dados ao vivo (SSE) ----------------
+     Sem estado por 5 s o anchorscreen.py caiu ou a rede sumiu: avisa em vez de congelar. */
+  let lastStateAt = Date.now();
+  setInterval(() => {
+    if (Date.now() - lastStateAt < 5000) { $("nosig").classList.remove("show"); return; }
+    // fundeado e sem noticias do Pi ha 15 s: o celular avisa (nao da pra saber se esta garrando)
+    if (st && st.anchor && Date.now() - lastStateAt > 15000) phoneAlarm("fault");
+    $("dot").classList.remove("on");
+    $("nosigH").textContent = "SEM CONEXÃO";
+    const last = st ? new Date(st.now * 1000) : null;
+    $("nosigT").textContent = "o anchorscreen não está respondendo · tentando de novo…" +
+      (last ? " · último estado às " + pad(last.getHours()) + ":" + pad(last.getMinutes()) + ":" + pad(last.getSeconds()) : "") +
+      " (o alarme no Pi continua, se o Pi estiver ligado)";
+    $("nosig").classList.add("show");
+  }, 1000);
+  function connect() {
+    const es = new EventSource("/api/stream");
+    // 503 (paginas demais) ou erro de HTTP fecham o EventSource pra sempre: reabre sozinho
+    es.onerror = () => { if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000); };
+    es.addEventListener("state", (e) => {
+      lastStateAt = Date.now();
+      try { st = JSON.parse(e.data); } catch (err) { return; }
+      if (st.track_last !== lastTrackT) { lastTrackT = st.track_last; if (st.anchor) loadTrack(); else { track = []; } }
+      render();
+    });
+  }
+
+  tickClock();
+  applyTheme();
+  if (new URLSearchParams(location.search).has("static")) {
+    // retrato fixo (le o estado uma vez, sem SSE): pra prints da documentacao e depuracao
+    lastStateAt = Infinity;
+    fetch("/api/state", { cache: "no-store" }).then((r) => r.json()).then((j) => {
+      st = j; lastTrackT = st.track_last; render();
+      if (st.anchor) loadTrack();
+    }).catch(() => {});
+  } else {
+    connect();
+  }
+})();
+</script>
+</body>
+</html>

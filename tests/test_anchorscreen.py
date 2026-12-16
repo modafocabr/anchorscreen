@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+# Unit tests for the alarm logic (standard library only):  python3 -m unittest discover -s tests
+import os
+import sys
+import tempfile
+import time
+import unittest
+import wave
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import anchorscreen as A  # noqa: E402
+
+ANCHOR = {"latitude": 40.9236, "longitude": 9.5172}
+
+
+def north(m):
+    return {"latitude": ANCHOR["latitude"] + m / 111195.0, "longitude": ANCHOR["longitude"]}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        A.CFG["state_file"] = os.path.join(self.tmp, "state.json")
+        A.CFG["silence_rearm_m"] = 15.0
+        A.CFG["silence_fault_s"] = 900.0
+        A.CFG["out_confirm_s"] = 30.0
+        self.a = A.Anchor()
+        self.a.on_connect(auth=None, plugin=True)
+
+    def anchored(self, radius=30.0, boat_m=10.0, warn=None):
+        a = self.a
+        a.on_value("navigation.anchor.position", ANCHOR)
+        a.on_value("navigation.anchor.maxRadius", radius)
+        if warn:
+            a.on_value("navigation.anchor.warningRadius", warn)
+        self.boat(boat_m)
+        return a
+
+    def boat(self, m):
+        self.a.on_value("navigation.position", north(m))
+        self.a.on_value("navigation.anchor.currentRadius", m)
+
+    def notif(self, state, method=("visual", "sound"), msg="Anchor Alarm - X"):
+        self.a.on_value("notifications.navigation.anchor",
+                        {"state": state, "method": list(method), "message": msg})
+
+    def run_tick(self, now=None):
+        """Like tick(): evaluate and remember the causes (silence() works on them)."""
+        with self.a.lock:
+            self.a.causes = self.a.evaluate(now)
+            return [(c["id"], c["silenced"]) for c in self.a.causes]
+
+    def causes(self, now=None):
+        with self.a.lock:
+            return self.a.evaluate(now)
+
+
+class TestGeo(unittest.TestCase):
+    def test_distance_one_degree_latitude(self):
+        self.assertAlmostEqual(A.distance_m(0, 0, 1, 0), 111195, delta=5)
+
+    def test_bearing(self):
+        self.assertAlmostEqual(A.bearing_deg(0, 0, 1, 0), 0, delta=0.01)
+        self.assertAlmostEqual(A.bearing_deg(0, 0, 0, 1), 90, delta=0.01)
+
+    def test_latlon_rejects_garbage(self):
+        self.assertIsNone(A.latlon(None))
+        self.assertIsNone(A.latlon({"latitude": "x", "longitude": 1}))
+        self.assertIsNone(A.latlon({"latitude": 91, "longitude": 1}))
+        self.assertIsNone(A.latlon({"latitude": float("nan"), "longitude": 1}))
+        self.assertIsNone(A.latlon({"latitude": True, "longitude": 1}))
+        self.assertEqual(A.latlon(ANCHOR), (40.9236, 9.5172))
+
+    def test_iso_epoch(self):
+        self.assertAlmostEqual(A.iso_epoch("1970-01-01T00:01:00.123Z"), 60.123, places=3)
+        self.assertEqual(A.iso_epoch("1970-01-01T00:01:00Z"), 60)
+        self.assertEqual(A.iso_epoch("1970-01-01T03:01:00+03:00"), 60)
+        self.assertEqual(A.iso_epoch("1970-01-01T00:01:00+00:00"), 60)
+        self.assertEqual(A.iso_epoch("1969-12-31T21:01:00-0300"), 60)
+        self.assertIsNone(A.iso_epoch("x"))
+        self.assertIsNone(A.iso_epoch(None))
+
+
+class TestNumbers(unittest.TestCase):
+    def test_finite_rejects_huge_int(self):
+        self.assertIsNone(A.finite(10 ** 400))
+
+    def test_out_text_never_shows_a_tie(self):
+        self.assertEqual(A.out_text(40.3, 40), "40,3 m de 40 m")
+        self.assertEqual(A.out_text(52.4, 40), "52 m de 40 m")
+        self.assertEqual(A.out_text(40.01, 40), "40,1 m de 40 m")
+
+
+class TestHttpHelpers(unittest.TestCase):
+    def test_host_allowed(self):
+        A.CFG["allowed_hosts"] = "openplotter,anchor.example.org"
+        for h in ("192.168.1.101:8100", "100.112.32.19", "localhost:8100", "[::1]:8100",
+                  "openplotter:8100", "anchor.example.org", "OPENPLOTTER:8100"):
+            self.assertTrue(A.host_allowed(h), h)
+        for h in (None, "", "evil.com", "evil.com:8100", "openplotter.evil.com", "localhost.", "0x7f000001"):
+            self.assertFalse(A.host_allowed(h), h)
+
+    def test_client_allowed(self):
+        A.CFG["allowed_nets"] = "127.0.0.0/8,::1/128,192.168.0.0/16,100.64.0.0/10"
+        for ip in ("127.0.0.1", "::1", "192.168.1.50", "100.112.32.19", "::ffff:192.168.1.5"):
+            self.assertTrue(A.client_allowed(ip), ip)
+        for ip in ("8.8.8.8", "10.1.2.3", "2001:db8::1", "garbage"):
+            self.assertFalse(A.client_allowed(ip), ip)
+
+    def test_num_in(self):
+        self.assertIsNone(A.num_in({}, "radius", 5, 1000))
+        self.assertEqual(A.num_in({"radius": 30}, "radius", 5, 1000), 30.0)
+        for bad in ("abc", 2, 5000, True, float("inf"), [1]):
+            with self.assertRaises(ValueError):
+                A.num_in({"radius": bad}, "radius", 5, 1000)
+
+
+class TestPluginNotification(Base):
+    def test_no_anchor_no_alarm(self):
+        self.notif("emergency")  # leftover after a raise
+        self.assertEqual(self.run_tick(), [])
+        self.a.on_disconnect()
+        self.assertEqual(self.run_tick(A.mono() + 3600), [])
+
+    def test_out_of_radius_and_silence_until_normal(self):
+        self.anchored(radius=30, boat_m=35)
+        self.notif("emergency")
+        self.assertEqual(self.run_tick(), [("plugin_out", False)])
+        self.assertEqual(self.a.silence(), 1)
+        self.assertEqual(self.run_tick(), [("plugin_out", True)])
+        self.boat(20)
+        self.notif("normal")
+        self.assertEqual(self.run_tick(), [])
+        self.boat(35)
+        self.notif("emergency")  # left the radius again: rings again
+        self.assertEqual(self.run_tick(), [("plugin_out", False)])
+
+    def test_silenced_drag_rings_again_when_moving_away(self):
+        self.anchored(radius=30, boat_m=35)
+        self.notif("emergency")
+        self.run_tick()
+        self.a.silence()
+        self.boat(45)
+        self.assertEqual(self.run_tick(), [("plugin_out", True)])
+        self.boat(51)  # 16 m further than at silence time
+        self.assertEqual(self.run_tick(), [("plugin_out", False)])
+
+    def test_warning_then_out_rings_again(self):
+        self.anchored(radius=30, boat_m=26, warn=24)
+        self.notif("warn")
+        self.assertEqual(self.run_tick(), [("plugin_warn", False)])
+        self.a.silence()
+        self.boat(33)
+        self.notif("emergency")
+        self.assertEqual(self.run_tick(), [("plugin_out", False)])
+
+    def test_out_of_radius_is_alarm_even_if_plugin_state_is_warn(self):
+        self.anchored(radius=30, boat_m=35, warn=24)
+        self.notif("warn")
+        c = self.causes()[0]
+        self.assertEqual((c["id"], c["rank"], c["kind"]), ("plugin_out", 3, "alarm"))
+
+    def test_alarm_rings_even_without_sound_in_method(self):
+        # another app silenced the warning: the plugin keeps that method on the drag alarm
+        self.anchored(radius=30, boat_m=35)
+        self.notif("emergency", method=("visual",))
+        self.assertTrue(self.causes()[0]["sound"])
+
+    def test_warning_follows_method(self):
+        self.anchored(radius=30, boat_m=26, warn=24)
+        self.notif("warn", method=("visual",))
+        self.assertFalse(self.causes()[0]["sound"])
+
+    def test_stuck_no_position_is_ignored_while_gps_is_fresh(self):
+        self.anchored()
+        self.notif("emergency", msg=A.MSG_NOPOS)
+        self.assertEqual(self.run_tick(), [])
+        # and silencing nothing must not mute a later real drag
+        self.a.silence()
+        self.boat(35)
+        self.notif("emergency")
+        self.assertEqual(self.run_tick(), [("plugin_out", False)])
+
+    def test_no_position_counts_when_gps_is_stale(self):
+        self.anchored()
+        self.notif("emergency", msg=A.MSG_NOPOS)
+        later = A.mono() + A.CFG["pos_stale_s"] + 1
+        ids = [c["id"] for c in self.causes(later)]
+        self.assertIn("plugin_nopos", ids)
+        self.assertIn("no_pos", ids)
+
+    def test_incomplete(self):
+        self.a.on_value("navigation.anchor.position", ANCHOR)
+        self.boat(10)
+        self.notif("alarm", msg=A.MSG_INCOMPLETE)
+        self.assertEqual(self.run_tick(), [("plugin_incomplete", False)])
+
+
+class TestOwnRadiusCheck(Base):
+    """The plugin can stay quiet while the boat is outside the radius: stuck in "No position
+    received" (same state, no new notification) or left at normal/warn. anchorscreen checks the
+    radius itself after out_confirm_s."""
+
+    def setUp(self):
+        super().setUp()
+        A.CFG["out_confirm_s"] = 10.0  # under pos_stale_s, so no_pos stays out of the way
+
+    def test_out_after_gps_loss_with_stuck_no_position(self):
+        self.anchored(radius=40, boat_m=20)
+        self.notif("emergency", msg=A.MSG_NOPOS)  # GPS dropped; plugin never clears this
+        t0 = A.mono()
+        self.boat(80)  # GPS back, boat already dragged out
+        self.assertEqual(self.run_tick(t0), [])  # not confirmed yet
+        self.boat(82)
+        self.assertEqual(self.run_tick(t0 + 11), [("backup_out", False)])
+
+    def test_out_while_plugin_says_normal(self):
+        self.anchored(radius=30, boat_m=10)
+        self.notif("normal")
+        t0 = A.mono()
+        self.boat(35)
+        self.run_tick(t0)
+        c = self.causes(t0 + 11)
+        self.assertEqual([(x["id"], x["rank"], x["sound"]) for x in c], [("backup_out", 4, True)])
+
+    def test_keeps_ringing_when_plugin_swaps_to_no_position(self):
+        self.anchored(radius=30, boat_m=35)
+        self.notif("emergency")
+        t0 = A.mono()
+        self.run_tick(t0)
+        self.run_tick(t0 + 1)
+        self.notif("emergency", msg=A.MSG_NOPOS)  # GPS dropped while outside
+        self.assertEqual(self.run_tick(t0 + 2), [("backup_out", False)])
+
+    def test_silence_carries_over_from_plugin_to_own_check(self):
+        self.anchored(radius=30, boat_m=35)
+        self.notif("emergency")
+        t0 = A.mono()
+        self.run_tick(t0)
+        self.a.silence()
+        self.notif("emergency", msg=A.MSG_NOPOS)
+        self.assertEqual(self.run_tick(t0 + 1), [("backup_out", True)])
+        self.boat(51)  # but it still re-arms when the boat moves away
+        self.assertEqual(self.run_tick(t0 + 2), [("backup_out", False)])
+
+    def test_single_gps_jump_does_not_ring(self):
+        self.anchored(radius=30, boat_m=10)
+        self.notif("normal")
+        t0 = A.mono()
+        self.boat(60)
+        self.run_tick(t0)
+        self.boat(10)
+        self.run_tick(t0 + 5)
+        self.boat(60)
+        self.assertEqual(self.run_tick(t0 + 11), [])  # the clock restarted at the second jump
+
+    def test_no_duplicate_when_plugin_already_alarms(self):
+        self.anchored(radius=30, boat_m=35)
+        self.notif("emergency")
+        t0 = A.mono()
+        self.run_tick(t0)
+        self.assertEqual(self.run_tick(t0 + 15), [("plugin_out", False)])
+
+
+class TestFaultSilence(Base):
+    def test_silenced_fault_rings_again_after_a_while(self):
+        self.anchored()
+        later = A.mono() + A.CFG["pos_stale_s"] + 1
+        self.assertIn(("no_pos", False), self.run_tick(later))
+        self.a.silence()
+        self.assertIn(("no_pos", True), self.run_tick(later + 10))
+        again = self.run_tick(later + 10 + A.CFG["silence_fault_s"])
+        self.assertIn(("no_pos", False), again)
+
+
+class TestWatchdogs(Base):
+    def test_signalk_down(self):
+        self.anchored()
+        self.a.on_disconnect()
+        now = A.mono()
+        self.assertEqual([c["id"] for c in self.causes(now + 1)], [])
+        self.assertEqual([c["id"] for c in self.causes(now + A.CFG["sk_lost_s"] + 1)], ["sk_down"])
+
+    def test_flapping_signalk_still_alarms(self):
+        # Signal K restarting in a loop: up 20 s (no data), down 2 s. Reconnecting must not
+        # reset the GPS grace period.
+        self.anchored()
+        t = A.mono()
+        for _ in range(3):
+            self.a.on_disconnect()
+            self.a.on_connect(auth=None, plugin=True)
+        ids = [c["id"] for c in self.causes(t + A.CFG["pos_stale_s"] + 1)]
+        self.assertIn("no_pos", ids)
+
+    def test_signalk_auth(self):
+        self.anchored()
+        self.a.on_connect(auth="invalid", plugin=None)
+        self.assertEqual([c["id"] for c in self.causes()], ["sk_auth"])
+
+    def test_plugin_silent_and_backup_check(self):
+        self.anchored(radius=30, boat_m=10)
+        later = A.mono() + A.CFG["plugin_stale_s"] + 1
+        self.a.pos_m = later  # GPS still fresh at that time
+        self.assertEqual([c["id"] for c in self.causes(later)], ["plugin_silent"])
+        self.a.on_value("navigation.position", north(45))
+        self.a.pos_m = later
+        self.assertEqual([c["id"] for c in self.causes(later)], ["plugin_silent", "backup_out"])
+
+    def test_sound_failure_is_shown(self):
+        self.anchored()
+        with self.a.lock:
+            c = self.a.evaluate(sound_err="aplay: device busy")
+        self.assertEqual([(x["id"], x["sound"]) for x in c], [("no_sound", False)])
+
+
+class TestAnchorValues(Base):
+    def test_new_drop_forgets_old_radius(self):
+        self.anchored(radius=30)
+        self.a.on_value("navigation.anchor.position", north(200))
+        self.assertIsNone(self.a.max_radius)
+
+    def test_old_radius_from_cache_is_ignored(self):
+        # re-dropped near the same spot without a radius: Signal K still has the old maxRadius
+        t = time.time()
+        self.a.on_value("navigation.anchor.position", ANCHOR, ts=t)
+        self.a.on_value("navigation.anchor.maxRadius", 30, ts=t - 600)
+        self.assertIsNone(self.a.max_radius)
+        self.a.on_value("navigation.anchor.maxRadius", 40, ts=t)
+        self.assertEqual(self.a.max_radius, 40)
+        self.a.on_value("navigation.anchor.position", ANCHOR, ts=t + 60)  # radius not republished
+        self.assertIsNone(self.a.max_radius)
+
+    def test_raise_clears(self):
+        self.anchored()
+        self.a.on_value("navigation.anchor.position", None)
+        self.assertIsNone(self.a.anchor)
+        self.assertIsNone(self.a.max_radius)
+
+    def test_snapshot_404_keeps_watching(self):
+        self.anchored()
+        orig = A.sk_request
+        A.sk_request = lambda *a, **k: (404, None)
+        try:
+            self.a.load_snapshot()
+        finally:
+            A.sk_request = orig
+        self.assertIsNotNone(self.a.anchor)
+
+    def test_snapshot_null_position_is_raise(self):
+        self.anchored()
+        orig = A.sk_request
+        A.sk_request = lambda *a, **k: (200, {"position": {"value": None}})
+        try:
+            self.a.load_snapshot()
+        finally:
+            A.sk_request = orig
+        self.assertIsNone(self.a.anchor)
+
+    def test_stale_position_ignored(self):
+        self.anchored()
+        before = self.a.pos
+        self.a.on_value("navigation.position", north(99), stale=True)
+        self.assertEqual(self.a.pos, before)
+
+    def test_bad_values_do_not_crash(self):
+        for p, v in (("navigation.position", "x"), ("navigation.anchor.maxRadius", "abc"),
+                     ("notifications.navigation.anchor", {"state": 5, "method": "sound"}),
+                     ("notifications.navigation.anchor", None), (None, 1), ("navigation.anchor.bearingTrue", []),
+                     ("navigation.anchor.position", {"latitude": 1})):
+            self.a.on_value(p, v)
+        self.causes()
+
+    def test_republished_position_does_not_dirty_state(self):
+        self.anchored()
+        self.a.save(force=True)
+        self.a.on_value("navigation.anchor.position", ANCHOR)
+        self.a.on_value("navigation.anchor.maxRadius", 30.0)
+        self.assertFalse(self.a.dirty_anchor)
+
+
+class TestPersistence(Base):
+    def test_remembers_anchor_across_restart(self):
+        self.anchored(radius=42)
+        self.a.save(force=True)
+        b = A.Anchor()
+        self.assertEqual(b.anchor, (40.9236, 9.5172))
+        self.assertEqual(b.max_radius, 42)
+        # restarted without Signal K: after sk_lost_s it must complain, not stay silent
+        with b.lock:
+            ids = [c["id"] for c in b.evaluate(A.mono() + A.CFG["sk_lost_s"] + 1)]
+        self.assertEqual(ids, ["sk_down"])
+
+    def test_corrupt_state_file(self):
+        with open(A.CFG["state_file"], "w") as f:
+            f.write("{nope")
+        self.assertIsNone(A.Anchor().anchor)
+
+
+class TestSounds(unittest.TestCase):
+    def test_wavs_are_valid(self):
+        d = tempfile.mkdtemp()
+        files = A.build_sounds(d)
+        self.assertEqual(sorted(files), ["alarm", "fault", "warn"])
+        for path in files.values():
+            w = wave.open(path, "rb")
+            try:
+                self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, A.RATE))
+                self.assertGreater(w.getnframes(), A.RATE)  # at least 1 s per loop
+            finally:
+                w.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
