@@ -2,35 +2,199 @@
 
 *[English version](README.md)*
 
-> **Em desenvolvimento.** Ainda não há nada para instalar. O repositório está sendo montado; a
-> primeira versão utilizável vai aparecer no [changelog](CHANGELOG.md).
-
-Vigia de fundeio para um Raspberry Pi com **Signal K / OpenPlotter**: uma página para soltar a
-âncora, ajustar o raio de giro e acompanhar a trilha do barco, e um **alarme sonoro tocado pelo
-próprio Pi** num alto-falante pequeno com amplificador, que funciona sem internet e sem celular.
+Vigia de fundeio para um Raspberry Pi com **Signal K / OpenPlotter**: uma página para soltar a âncora, ajustar o
+raio de giro e acompanhar a trilha do barco, e um **alarme sonoro tocado pelo próprio Pi** num alto-falante pequeno
+com amplificador, que funciona sem internet e sem celular.
 
 Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
-**[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são
-independentes: cada um instala e roda sozinho. Quando os dois estão no mesmo Pi, eles dividem a
-telinha DSI (planejado, ver abaixo).
+**[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
+instala e roda sozinho.
 
-## Planejado
+> **Situação: 0.1.0, em desenvolvimento.** O serviço, a página, o som e as vigias funcionam e foram testados com o
+> simulador, mas ainda não no barco. Falta, antes de uma noite de fundeio de verdade: o instalador e o serviço
+> systemd, o kiosk na telinha DSI e a tela dividida com o windscreen. Ver o [changelog](CHANGELOG.md).
+
+![Fundeado](docs/img/screen-day.png)
+
+| Alarme, noite, meia tela | Alarme no celular |
+|---|---|
+| ![Alarme](docs/img/alarm-half-night.png) | <img src="docs/img/phone.png" width="260" alt="Celular"> |
+
+## Recursos
 
 - **A vigilância é feita pelo [signalk-anchoralarm-plugin](https://github.com/sbender9/signalk-anchoralarm-plugin)**
-  (Scott Bender). O anchorscreen não refaz o cálculo: lê os valores `navigation.anchor.*` e a
-  notificação `notifications.navigation.anchor` do plugin, e manda os comandos pela API REST dele
-  (soltar, ajustar raio, levantar). Ver o
-  [`src/index.ts`](https://github.com/sbender9/signalk-anchoralarm-plugin/blob/master/src/index.ts)
-  do plugin.
-- **Som a bordo**: toca em loop enquanto a notificação da âncora estiver em estado de alarme e o
-  `method` tiver `"sound"`; para quando volta a `normal` ou é silenciada.
-- **Mapa sem internet**: âncora, raio de giro, posição e trilha do barco desenhados na própria
-  página, sem tiles de mapa.
-- **Kiosk na telinha DSI**, no mesmo esquema do windscreen. Dividida com o windscreen quando os
-  dois estão ativos: vento na metade esquerda, âncora na direita; um alarme traz a âncora para a
-  tela cheia.
-- Só biblioteca padrão do Python e uma página HTML única, como o windscreen. Interface em pt-BR.
+  (Scott Bender). O anchorscreen não refaz o cálculo: acompanha os valores `navigation.anchor.*` e a notificação
+  `notifications.navigation.anchor` do plugin, e manda os comandos pela API REST dele.
+- **Soltar, definir o raio, informar o cabo, levantar** pela página. "Raio = dist. + 10 m" põe o raio na distância
+  atual mais uma margem (`AS_RADIUS_MARGIN_M`); "Definir raio" escolhe um número com botões +/− (a DSI não tem
+  teclado). Levantar pede confirmação.
+- **Som a bordo**, tocado pelo Pi com `aplay` (ALSA). Três padrões, gerados pelo próprio anchorscreen (sem arquivo
+  de áudio de terceiros): sirene de dois tons (fora do raio), dois bipes curtos (raio de aviso) e um tom descendo
+  (alguma coisa na cadeia falhou). **"Testar som"** toca a sirene por 5 s.
+- **Silenciar** para o som até o alarme acabar (o barco voltar para dentro do raio). Volta a tocar se piorar (aviso
+  → fora do raio) ou se o barco se afastar mais `AS_SILENCE_REARM_M` (15 m) de onde estava ao silenciar, para um
+  barco que continua garrando não ficar quieto a noite toda. Uma falha silenciada (sem Signal K, sem GPS, plugin
+  parado) volta a tocar depois de `AS_SILENCE_FAULT_S` (15 min): sem dado não dá para saber se o barco está garrando.
+- **Vigias próprias, para nunca ficar quieto achando que está tudo bem.** Com a âncora no fundo, também dispara
+  quando o Signal K não responde ou recusa o token, quando o GPS para de mandar posição e quando o plugin não existe
+  ou para de publicar; nesse último caso o anchorscreen confere o raio sozinho. As carências contam a partir do
+  último dado bom, não da última reconexão, então um Signal K reiniciando em loop não consegue calar o alarme.
+- **Lembra que está fundeado** entre reinícios (`anchorscreen-state.json`). Só um "levantou" explícito do Signal K
+  (ou da página) encerra a vigia; um Signal K que volta sem os dados do plugin é falha, não levantamento.
+- **O celular também pode tocar**: o botão **SOM** na barra de cima faz aquele celular ou tablet tocar o alarme (e
+  vibrar, no Android) enquanto a página está aberta e a tela ligada. Também toca se perder contato com o Pi com a
+  âncora no fundo. Não é notificação push: celular bloqueado fica quieto (push está nos planos).
+- **Mapa sem internet**: âncora, raio de alarme, raio de aviso, barco, linha até a âncora e a trilha das últimas
+  24 h, desenhados em SVG, norte para cima, com anéis de distância.
+- **Aviso de "sem conexão"** quando a página perde o `anchorscreen.py`, e etiquetas na barra de cima quando o
+  Signal K cai, pede login, o plugin não existe ou o Pi está sem som funcionando.
+- **Modo noite vermelho** pela altura do sol, igual ao windscreen. Uma página só, responsiva: DSI (800×480), meia
+  DSI (400×480), TV, tablets e celulares.
+- **Sem dependências**: só a biblioteca padrão do Python 3.7+ e um arquivo HTML.
+
+Idioma da interface: **português (pt-BR)**.
+
+## Como funciona
+
+```
+GPS ──▶ Signal K ◀──▶ signalk-anchoralarm-plugin (vigia, notificações)
+           │  websocket: navigation.position, navigation.anchor.*, notifications.navigation.anchor
+           │  REST: /plugins/anchoralarm/dropAnchor | setRadius | setRodeLength | raiseAnchor
+           ▼
+     anchorscreen.py ── vigias ── aplay ──▶ alto-falante no P2 (3,5 mm)
+           │
+           └── HTTP + Server-Sent Events (página na :8100) ──▶ DSI, TV, celulares
+```
+
+O que o plugin faz, pelo código dele ([`src/index.ts`](https://github.com/sbender9/signalk-anchoralarm-plugin/blob/master/src/index.ts), versão 2.0.1):
+
+- `dropAnchor` marca a âncora na posição da proa. Sem raio ainda não há com o que comparar: a página mostra
+  **INCOMPLETO** até você definir. Se não definir, o plugin avisa "The anchoring process has not been completed"
+  depois do "Incomplete Anchor Alarm Time" (10 min por padrão).
+- `setRadius` sem valor usa a distância atual mais o "Fudge Factor" do plugin. O anchorscreen manda um raio
+  explícito (distância + `AS_RADIUS_MARGIN_M`), a não ser que ela seja 0.
+- Fora do raio a notificação vai para o "State" configurado no plugin (`emergency` por padrão); passando da
+  "Warning Percentage" vai para `warn` (só se "Send a notification when past the warning percentage" estiver ligado).
+- Como o anchorscreen lê isso:
+  - **Fora do raio sempre toca como alarme**, mesmo se o State do plugin estiver em `warn` ou se outro app tirou
+    `"sound"` do `method` da notificação. O plugin mantém o `method` anterior enquanto a notificação não volta a
+    `normal`, então silenciar um aviso em outro lugar calaria o alarme de garrar que vem depois.
+  - O **aviso** segue o `method` (sem `"sound"`, sem som).
+  - **"No position received"**: o plugin 2.0.1 manda com o State configurado e nunca limpa quando o GPS volta (ele
+    compara `alarmSent === null`, que nunca é verdade). O anchorscreen ignora enquanto as posições chegam e usa a
+    vigia de GPS própria.
+  - Notificação do plugin que sobrou depois de levantar a âncora não toca.
+  - **O anchorscreen também confere o raio sozinho**, diga o que disser a notificação: se a distância passa do raio
+    por `AS_OUT_CONFIRM_S` (30 s) e o plugin não está alarmando, ele toca. Isso cobre o "No position received" preso
+    (quando o GPS volta com o barco já fora, o estado do plugin não muda e ele não manda nada novo) e respeita um
+    "delay" curto do plugin. Se já estava tocando por estar fora, continua tocando sem esperar.
+
+## Requisitos (lado do Signal K)
+
+1. **signalk-anchoralarm-plugin** instalado e ligado (admin do Signal K → Appstore). Informe as medidas do barco e a
+   posição da antena do GPS em Server → Settings, e revise as configurações do plugin: State, Warning Percentage e
+   a notificação dela, Fudge Factor, No position alarm, Incomplete Anchor Alarm Time.
+2. **Um usuário do Signal K com permissão de leitura e escrita** para o anchorscreen, porque os comandos do plugin
+   gravam. Com a segurança ligada:
+   1. Admin do Signal K, **Security → Users → Add**: User ID `anchorscreen`, qualquer senha, Permissions
+      **Read/Write**.
+   2. No Pi:
+      ```bash
+      "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u anchorscreen -e 10y -s ~/.signalk/security.json > ~/anchorscreen/sk-token
+      chmod 600 ~/anchorscreen/sk-token
+      ```
+   Qual permissão o servidor exige de verdade nas rotas REST do plugin ainda vai ser conferido no nosso Pi; se um
+   comando falhar, a página mostra a resposta do servidor.
+
+## Testando sem barco
+
+```bash
+python3 tools/sim_signalk.py 3000 &     # Signal K + plugin de alarme de âncora falsos
+AS_STATE=/tmp/as-state.json AS_SOUND_DIR=/tmp/as-sounds AS_FLAG_ACTIVE=/tmp/anchor_active \
+  AS_FLAG_ALARM=/tmp/anchor_alarm python3 anchorscreen.py
+# abrir http://localhost:8100/
+```
+
+O simulador segue a lógica do plugin (simplificada, inclusive o "No position received" que não limpa) e tem
+controles de teste: `curl -X POST localhost:3000/sim/drag` (a âncora garra), `/sim/hold`, `/sim/gps-off`,
+`/sim/gps-on`, `/sim/plugin-off`, `/sim/plugin-on`, `/sim/silence`. `SIM_TOKEN=x` faz ele exigir token.
+
+Testes de unidade: `python3 -m unittest discover -s tests`. `?static=1` carrega o estado uma vez, sem o fluxo ao
+vivo (para prints de tela).
+
+## Configuração
+
+Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
+
+| Variável | Padrão | |
+|---|---|---|
+| `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | servidor Signal K |
+| `AS_SK_TOKEN_FILE` | `~/anchorscreen/sk-token` | arquivo com o token do Signal K (usuário de leitura e escrita) |
+| `AS_SK_TOKEN` | *(vazio)* | o próprio token; vale mais que o arquivo |
+| `AS_HTTP_BIND` / `AS_HTTP_PORT` | `0.0.0.0` / `8100` | página e API |
+| `AS_ALLOWED_NETS` | loopback, redes privadas, Tailscale | redes de cliente aceitas (ver Segurança) |
+| `AS_ALLOWED_HOSTS` | `openplotter,openplotter.local` | nomes aceitos além de IPs e `localhost` |
+| `AS_AUDIO_PLAYER` | `aplay` | |
+| `AS_AUDIO_DEVICE` | *(padrão do ALSA)* | ex.: a saída P2; listar com `aplay -l` |
+| `AS_SOUND_DIR` | `~/anchorscreen/sounds` | onde ficam os WAV gerados |
+| `AS_RADIUS_MARGIN_M` | `10` | margem somada por "Raio = dist. + …"; `0` = deixa o plugin usar o Fudge Factor |
+| `AS_SILENCE_REARM_M` | `15` | alarme silenciado volta a tocar se o barco se afastar mais isso; `0` = desligado |
+| `AS_SILENCE_FAULT_S` | `900` | falha silenciada (Signal K, GPS, plugin) volta a tocar depois desses segundos; `0` = desligado |
+| `AS_OUT_CONFIRM_S` | `30` | segundos acima do raio, com o plugin quieto, antes da conferência própria alarmar |
+| `AS_SK_LOST_S` | `30` | segundos sem Signal K antes de alarmar (só com âncora no fundo) |
+| `AS_POS_STALE_S` | `30` | segundos sem posição do GPS antes de alarmar |
+| `AS_PLUGIN_STALE_S` | `90` | segundos sem o plugin publicar antes de alarmar |
+| `AS_STATE` | `~/anchorscreen/anchorscreen-state.json` | âncora, raio e trilha lembrados |
+| `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | arquivos-sinal da tela dividida e do script da luz de fundo |
+
+## API
+
+| Endpoint | |
+|---|---|
+| `GET /api/state` | âncora, raio, distância, rumo, idade da posição, causas de alarme, estado do som |
+| `GET /api/track` | trilha desde que a âncora foi solta, `[lat, lon, hora unix]` a cada 30 s, até 24 h |
+| `GET /api/stream` | Server-Sent Events: `state` a cada mudança, pelo menos uma vez por segundo |
+| `POST /api/drop` | `{}` ou `{"radius": m}` |
+| `POST /api/radius` | `{}` (distância atual + margem) ou `{"radius": m}` (5 a 1000) |
+| `POST /api/rode` | `{"length": m}` |
+| `POST /api/raise` | `{"confirm": true}` |
+| `POST /api/silence` | silencia o que está tocando (ver Recursos) |
+| `POST /api/sound-test` | toca a sirene por 5 s no Pi |
+
+Os `POST` precisam do cabeçalho `X-Anchorscreen: 1` (ver Segurança). `?theme=day|night` força o tema.
+
+## Segurança
+
+A página **não tem login**, igual ao windscreen: a rede do barco é só nossa e o acesso remoto é só pelo Tailscale.
+Não exponha a porta 8100 na internet e, se o Pi entrar num Wi-Fi de marina (também rede privada), restrinja
+`AS_ALLOWED_NETS` às suas redes, por exemplo `127.0.0.0/8,192.168.1.0/24,100.64.0.0/10`. A faixa 100.64.0.0/10 do
+Tailscale é também a de NAT de operadora ([RFC 6598](https://www.rfc-editor.org/info/rfc6598/)), que alguns hotspots e
+provedores usam na rede local; se for o seu caso, liste os seus endereços do Tailscale.
+
+Dentro disso, o anchorscreen protege os comandos contra outros sites abertos num celular da mesma rede:
+
+- só clientes de `AS_ALLOWED_NETS` (por padrão o próprio Pi, redes privadas e o 100.64.0.0/10 do Tailscale);
+- os comandos exigem um cabeçalho próprio, o que faz o navegador, vindo de outro site, mandar um preflight de CORS
+  que o anchorscreen recusa, e `Origin` de outro site é recusado;
+- só endereços IP, `localhost` e os nomes de `AS_ALLOWED_HOSTS` são aceitos como `Host` (DNS rebinding);
+- a página não pode ser embutida (`X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`);
+- texto vindo do Signal K nunca entra como HTML;
+- tempo limite nos sockets e teto de conexões, páginas abertas e tamanho do corpo (o próprio Pi nunca fica de fora).
+
+O Signal K escuta na porta 3000 e o plugin também aceita comandos lá (REST e PUT): mantenha a segurança do próprio
+Signal K ligada. O arquivo do token deve ser legível só pelo seu usuário (`chmod 600`).
+
+## Referências
+
+- Plugin de alarme de âncora, API REST, notificações e configurações:
+  [signalk-anchoralarm-plugin `src/index.ts`](https://github.com/sbender9/signalk-anchoralarm-plugin/blob/master/src/index.ts) (versão 2.0.1).
+- Caminhos e notificações do Signal K: [especificação do Signal K](https://signalk.org/specification/latest/).
+- Geração de token: `signalk-generate-token`, que vem com o [signalk-server](https://github.com/SignalK/signalk-server).
+- Altura do sol para o modo noite automático: [NOAA GML, General Solar Position Calculations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF).
+- Proteções contra outros sites: [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) (cabeçalhos próprios) e [MDN, Preflight request](https://developer.mozilla.org/en-US/docs/Glossary/Preflight_request).
+- Faixa de endereços do Tailscale 100.64.0.0/10: [Tailscale, IP address assignment](https://tailscale.com/kb/1033/ip-and-dns-addresses).
+- Áudio no navegador depois de um toque: [MDN, Autoplay guide](https://developer.mozilla.org/en-US/docs/Web/Media/Autoplay_guide); vibração: [MDN, Vibration API](https://developer.mozilla.org/en-US/docs/Web/API/Vibration_API).
 
 ## Licença
 
-[MIT](LICENSE)
+[MIT](LICENSE), © Matheus Rocha, S/V *Sailing Utopia*.

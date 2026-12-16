@@ -11,3 +11,6 @@ sk-token
 # Python
 __pycache__/
 *.pyc
+anchorscreen-state.json
+anchorscreen-state.json.tmp
+sounds/
