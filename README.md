@@ -10,10 +10,9 @@ Built aboard S/V *Sailing Utopia* (Skysail 39). Sister project of
 **[windscreen](https://github.com/modafocabr/windscreen)**, the wind display. The two are independent: each one
 installs and runs on its own.
 
-> **Status: 0.1.0, under development.** The service, the page, the sound and the watchdogs work and are tested
-> against the simulator, but not yet on the boat. Still missing before a real night at anchor: the installer
-> and the systemd service, the kiosk on the DSI screen and the screen shared with windscreen. See the
-> [changelog](CHANGELOG.md).
+> **Status: 0.2.0, under development.** The service, the page, the sound, the watchdogs, the installer and the
+> kiosk on the DSI screen are tested against the simulator, but not yet on the boat. Still missing: the half/half
+> screen shared with windscreen (planned). See the [changelog](CHANGELOG.md).
 
 ![Anchored](docs/img/screen-day.png)
 
@@ -108,6 +107,57 @@ What the plugin does, from its source ([`src/index.ts`](https://github.com/sbend
    Which permission the server really requires for the plugin's REST routes is still to be confirmed on our Pi;
    if a command fails, the page shows the server's answer.
 
+## Installing on the Pi
+
+Raspberry Pi OS / OpenPlotter with an **X11** desktop (not Wayland), Python 3.7+, Chromium, `aplay` (alsa-utils).
+
+```bash
+git clone https://github.com/modafocabr/anchorscreen.git ~/anchorscreen-src
+cd ~/anchorscreen-src && bash install.sh
+```
+
+The installer copies the app to `~/anchorscreen`, creates `anchorscreen.env` from the example (only the first
+time), installs and starts the `anchorscreen` systemd service (as your user, with `DISPLAY=:0`) and warns about
+anything missing (Chromium, `xset`, `xrandr`, `aplay`, the `audio` group, a busy port, Wayland). Then create the
+Signal K token (see Requirements) and press **Testar som** on the page.
+
+Update: `cd ~/anchorscreen-src && git pull && bash install.sh` (settings, token and state are kept).
+Remove: `bash ~/anchorscreen/uninstall.sh` (settings, token and state are kept).
+
+## The DSI screen
+
+While the anchor is down, anchorscreen opens itself full screen on the Pi's small DSI display (Chromium in kiosk
+mode, monitor found with `xrandr --listmonitors`) and keeps it on all night: it wakes X every 10 s and disables the
+X screen saver/DPMS (`AS_NO_DPMS`; it stays off until X restarts, as with windscreen). Colours follow the sun (red at
+night). The DSI has no working touch on our boat: the page is used with the mouse, and silencing also works from
+a phone.
+
+| Anchor down | Wind screen open (`/dev/shm/wind_active`) | Alarm ringing | On the DSI |
+|---|---|---|---|
+| no | – | – | nothing from anchorscreen |
+| yes | no | no | anchorscreen, full screen |
+| yes | yes | no | windscreen, as today |
+| yes | any | yes | **anchorscreen, full screen, on top**, until the alarm clears or is silenced |
+
+"Alarm ringing" is anything the Pi is sounding: outside the radius, the warning radius and faults. Silencing returns
+the DSI to windscreen at once; an alarm that clears by itself keeps the window `AS_ALARM_HOLD_S` (15 s) longer, so a
+boat right at the edge of the radius doesn't make the screen flicker. If windscreen opens or reopens its window
+during an alarm (wind arriving, TV hotplug), anchorscreen reopens its own after it so **Silenciar** stays visible;
+with `xdotool` installed (optional) it also raises its window every 5 s. Which window ends up on top is decided by
+the desktop's window manager: to be confirmed on the boat.
+
+On an alarm it also turns the DSI backlight on (`/sys/class/backlight`, `AS_BACKLIGHT`). When the TV is switched on
+or off the DSI moves in the desktop layout; anchorscreen notices (the layout, and where the page says its window
+is) and reopens the window on the DSI. It only reads the screen layout: it never changes video modes.
+
+If you use windscreen's [`screen-idle.sh`](https://github.com/modafocabr/windscreen/blob/main/tools/screen-idle.sh)
+(backlight off after 1 min without input), the installer adds one line so it doesn't turn the screen off while
+`/dev/shm/anchor_active` exists (backup in `screen-idle.sh.bak-anchorscreen`; the uninstaller removes the line).
+
+Planned: windscreen and anchorscreen side by side (half/half) when the instruments are on and the anchor is down.
+It needs changes in windscreen, and a window that isn't full screen behaves differently under the desktop's
+window manager, so it will be done and checked on the boat.
+
 ## Testing without a boat
 
 ```bash
@@ -148,6 +198,14 @@ All optional, see [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_PLUGIN_STALE_S` | `90` | seconds without the plugin publishing before alarming |
 | `AS_STATE` | `~/anchorscreen/anchorscreen-state.json` | remembered anchor, radius and track |
 | `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | flag files for the shared screen and the backlight script |
+| `AS_KIOSK` | `1` | open the page on the DSI by itself; `0` = don't (X is still woken up on alarms) |
+| `AS_MONITOR` | `DSI` | monitor name (or part of it) in `xrandr --listmonitors` |
+| `AS_GEOMETRY` | *(empty)* | fixed `x,y,w,h` instead of looking the monitor up |
+| `AS_WIND_FLAG` | `/dev/shm/wind_active` | windscreen's flag: while it exists the DSI is left to windscreen (except on alarms); empty = ignore |
+| `AS_NO_DPMS` | `1` | turn off X screen saver/DPMS while anchored (blanking is left to the backlight) |
+| `AS_BACKLIGHT` | *(first in `/sys/class/backlight`)* | backlight turned on on alarms; `off` = don't touch it |
+| `AS_ALARM_HOLD_S` | `15` | seconds the alarm window stays after an alarm clears by itself (with windscreen open) |
+| `AS_DISPLAY` / `AS_XAUTHORITY` / `AS_PROFILE` | `:0` / `~/.Xauthority` / `~/.anchorscreen-chromium` | X display and the kiosk's own Chromium profile |
 
 ## API
 
@@ -162,6 +220,7 @@ All optional, see [anchorscreen.env.example](anchorscreen.env.example):
 | `POST /api/raise` | `{"confirm": true}` |
 | `POST /api/silence` | silence what is ringing (see Features) |
 | `POST /api/sound-test` | play the siren for 5 s on the Pi |
+| `POST /api/where` | the kiosk window reports where it is (from the Pi itself only) |
 
 `POST` requests need the header `X-Anchorscreen: 1` (see Security). Add `?theme=day|night` to force the theme.
 

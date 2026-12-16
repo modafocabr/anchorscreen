@@ -95,6 +95,23 @@ CFG = {
     # Conferencia propria do raio: fora do raio por isto (s) sem o plugin alarmar = alarme.
     # Cobre o plugin preso em "No position received" e o atraso ("delay") do plugin.
     "out_confirm_s": env("AS_OUT_CONFIRM_S", 30.0),
+    # ---- telinha DSI (kiosk), como o windscreen
+    "kiosk": env("AS_KIOSK", True),          # abre a pagina sozinha na DSI com a ancora no fundo
+    "display": env("AS_DISPLAY", ":0"),
+    "xauthority": env("AS_XAUTHORITY", os.path.expanduser("~/.Xauthority")),
+    "browser_profile": env("AS_PROFILE", os.path.expanduser("~/.anchorscreen-chromium")),
+    "monitor": env("AS_MONITOR", "DSI"),     # nome (ou parte) do monitor no xrandr --listmonitors
+    "geometry": env("AS_GEOMETRY", ""),      # x,y,w,h fixo; vazio = acha o monitor pelo xrandr
+    # Tela de vento aberta (/dev/shm/wind_active, do windscreen): a DSI fica com ela e o
+    # anchorscreen so aparece no alarme. Vazio = ignora o windscreen.
+    "wind_flag": env("AS_WIND_FLAG", "/dev/shm/wind_active"),
+    # Desliga protetor de tela / DPMS do X enquanto fundeado (o apagar fica com o backlight).
+    "no_dpms": env("AS_NO_DPMS", True),
+    # Backlight acendido no alarme; vazio = o primeiro de /sys/class/backlight. "off" = nao mexe.
+    "backlight": env("AS_BACKLIGHT", ""),
+    # Alarme que some sozinho (barco no limite do raio): a janela fica mais isto (s), pra DSI
+    # nao piscar entre a tela do vento e a do alarme. Silenciar fecha na hora.
+    "alarm_hold_s": env("AS_ALARM_HOLD_S", 15.0),
     "track_every_s": 30,
     "track_hours": 24,
     "track_save_s": 300,  # a trilha vai pro disco a cada 5 min (ancora e raio: na hora)
@@ -104,7 +121,7 @@ CFG = {
     "http_timeout_s": 30,
 }
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 log = logging.getLogger("anchorscreen")
 mono = time.monotonic  # idades e prazos: imune a acerto do relogio (Pi sem RTC)
@@ -1115,6 +1132,339 @@ def set_flag(path, on):
 
 
 # --------------------------------------------------------------------------------------
+# Telinha DSI: Chromium em kiosk (mesma ideia do windscreen)
+# --------------------------------------------------------------------------------------
+MONITOR_RE = re.compile(r"(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)")
+
+
+def parse_monitors(out, name):
+    """[x, y, w, h] do monitor cujo nome contem `name` na saida do `xrandr --listmonitors`
+    (ex.: " 1: +DSI-1 800/155x480/86+1920+0  DSI-1"). None se nao achar."""
+    for line in (out or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 4 or name not in parts[-1]:
+            continue
+        m = MONITOR_RE.search(line)
+        if m:
+            w, h, x, y = (int(v) for v in m.groups())
+            return [x, y, w, h]
+    return None
+
+
+def kiosk_mode(active, alarm, wind):
+    """O que a DSI mostra do anchorscreen. None = nada (fechado).
+    - ancora no fundo e sem tela de vento: tela cheia;
+    - tela de vento aberta: a DSI e dela, o anchorscreen so aparece no alarme;
+    - alarme tocando (nao silenciado): tela cheia por cima de tudo."""
+    if not active:
+        return None
+    if alarm:
+        return "alarm"
+    if wind:
+        return None
+    return "full"
+
+
+def placed_ok(w, g):
+    """A janela do kiosk esta no monitor? Centro dentro dele e tela do tamanho dele."""
+    try:
+        x, y, wd, ht = (int(v) for v in g)
+        dpr = float(w.get("dpr") or 1) or 1
+        cx = (float(w["x"]) + float(w["ow"]) / 2) * dpr
+        cy = (float(w["y"]) + float(w["oh"]) / 2) * dpr
+        sw, sh = float(w["sw"]) * dpr, float(w["sh"]) * dpr
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return True  # relatorio estranho: nao mexe
+    inside = x <= cx < x + wd and y <= cy < y + ht
+    same_size = abs(sw - wd) <= 2 and abs(sh - ht) <= 2
+    return inside and same_size
+
+
+class Kiosk:
+    """Abre/fecha a pagina na DSI conforme a ancora, o alarme e a tela de vento. Roda na
+    propria thread: xrandr/xset/Chromium lentos nunca atrasam o laco do alarme.
+    Nunca troca modo de video (xrandr --mode derruba o driver vc4 do Pi): so le o layout."""
+
+    def __init__(self, anchor, run=subprocess.run, popen=subprocess.Popen, clock=mono):
+        self.anchor = anchor
+        self.run, self.popen, self.clock = run, popen, clock
+        self.mode = None
+        self.proc = None
+        self.geo = None
+        self.last_launch = -1e9
+        self.last_wake = -1e9
+        self.last_dpms = -1e9
+        self.last_geo_check = -1e9
+        self.last_where_check = -1e9
+        self.last_backlight = -1e9
+        self.where = None
+        self.where_t = -1e9
+        self.misplaced_since = None
+        self.where_fixes = []
+        self.warned = set()
+        self.wind = False
+        self.alarm_m = -1e9      # ultima vez que o alarme tocava
+        self.raise_at = None     # reabrir de novo nesta hora (o windscreen abriu por cima)
+        self.last_raise = -1e9
+        self.retry_s = 15.0      # espera entre tentativas de abrir o Chromium (cresce se ele cai)
+        self.lock = threading.Lock()
+        self.where_lock = threading.Lock()  # /api/where nunca espera xrandr/Chromium
+
+    # ---- X
+    def _xenv(self):
+        e = os.environ.copy()
+        e["DISPLAY"] = CFG["display"]
+        e["XAUTHORITY"] = CFG["xauthority"]
+        return e
+
+    def _x(self, args):
+        try:
+            return self.run(args, env=self._xenv(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=5, universal_newlines=True).stdout or ""
+        except (OSError, subprocess.SubprocessError) as e:
+            self._warn_once(args[0], "%s: %s" % (args[0], e))
+            return ""
+
+    def _warn_once(self, key, msg):
+        if key not in self.warned:
+            self.warned.add(key)
+            log.warning("kiosk: %s", msg)
+
+    def _wake_x(self, now):
+        """Zera o protetor de tela e liga a imagem (DPMS). O backlight fica com o screen-idle."""
+        self._x(["xset", "s", "reset"])
+        self._x(["xset", "dpms", "force", "on"])
+        self.last_wake = now
+
+    def _keep_x(self, now):
+        if CFG["no_dpms"] and now - self.last_dpms >= 60:
+            self.last_dpms = now
+            self._x(["xset", "s", "off", "s", "noblank", "-dpms"])
+
+    def _backlight(self, now):
+        """No alarme: acende o backlight (sysfs, seguro), caso o script de apagar nao exista."""
+        if CFG["backlight"] == "off" or now - self.last_backlight < 10:
+            return
+        self.last_backlight = now
+        d = CFG["backlight"]
+        if not d:
+            try:
+                names = sorted(os.listdir("/sys/class/backlight"))
+            except OSError:
+                return
+            if not names:
+                return
+            d = os.path.join("/sys/class/backlight", names[0])
+        p = os.path.join(d, "bl_power")
+        try:
+            with open(p) as f:
+                if f.read().strip() == "0":
+                    return
+            with open(p, "w") as f:
+                f.write("0")
+            log.info("kiosk: backlight aceso para o alarme")
+        except OSError as e:
+            self._warn_once("backlight", "nao consegui acender o backlight (%s): %s" % (p, e))
+
+    def _geometry(self, strict=False):
+        if CFG["geometry"]:
+            try:
+                g = [int(v) for v in CFG["geometry"].split(",")]
+                if len(g) == 4:
+                    return g
+            except ValueError:
+                pass
+            self._warn_once("geometry", "AS_GEOMETRY invalido (x,y,w,h): %r" % CFG["geometry"])
+        g = parse_monitors(self._x(["xrandr", "--listmonitors"]), CFG["monitor"])
+        if g is None and not strict:
+            self._warn_once("monitor", "monitor %r nao encontrado no xrandr: usando 0,0 800x480" % CFG["monitor"])
+            return [0, 0, 800, 480]
+        return g
+
+    # ---- Chromium
+    @staticmethod
+    def _browser():
+        for name in ("chromium-browser", "chromium"):
+            p = shutil.which(name)
+            if p:
+                return p
+        return None
+
+    def _launch(self, now):
+        self.last_launch = now
+        with self.where_lock:
+            self.where = None
+        exe = self._browser()
+        if not exe:
+            self._warn_once("chromium", "Chromium nao encontrado: a pagina continua na rede, mas nao abre sozinha")
+            return
+        x, y, w, h = self.geo = self._geometry()
+        args = [
+            exe,
+            "--kiosk",
+            "--app=http://localhost:{}/?kiosk=1".format(CFG["http_port"]),
+            "--window-position={},{}".format(x, y),
+            "--window-size={},{}".format(w, h),
+            "--user-data-dir=" + CFG["browser_profile"],
+            "--noerrdialogs",
+            "--disable-infobars",
+            "--disable-session-crashed-bubble",
+            "--no-first-run",
+            "--disable-translate",
+            "--disable-features=Translate,TranslateUI",
+            "--check-for-update-interval=31536000",
+            "--password-store=basic",
+            "--overscroll-history-navigation=0",
+            "--disable-pinch",
+        ]
+        try:
+            self.proc = self.popen(args, env=self._xenv(), stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+            log.info("kiosk: aberto no %s em %s,%s (%sx%s), pid %s", CFG["monitor"], x, y, w, h, self.proc.pid)
+        except OSError as e:
+            self.proc = None
+            self._warn_once("launch", "falha abrindo o Chromium: %s" % e)
+
+    def _kill(self):
+        p, self.proc = self.proc, None
+        if not p or p.poll() is not None:
+            return
+        try:
+            killpg = getattr(os, "killpg", None)
+            if killpg:
+                killpg(p.pid, signal.SIGTERM)
+            else:
+                p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                if killpg:
+                    killpg(p.pid, signal.SIGKILL)
+                else:
+                    p.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        log.info("kiosk: fechado")
+
+    def _dead(self):
+        return self.proc is None or self.proc.poll() is not None
+
+    def report_where(self, d):
+        """A propria pagina do kiosk diz onde a janela esta (POST /api/where, so do Pi)."""
+        with self.where_lock:
+            self.where = d
+            self.where_t = self.clock()
+
+    # ---- laco
+    def _relaunch(self, now):
+        self._kill()
+        self._wake_x(now)
+        self._launch(now)
+
+    def _raise(self, now):
+        """Alarme com a tela do vento aberta: traz a nossa janela para frente, se o xdotool
+        existir (opcional). A pagina do kiosk se chama "anchorscreen kiosk" (document.title)."""
+        if now - self.last_raise < 5 or not shutil.which("xdotool"):
+            return
+        self.last_raise = now
+        self._x(["xdotool", "search", "--name", "^anchorscreen kiosk$", "windowraise", "%@"])
+
+    def tick(self):
+        now = self.clock()
+        with self.anchor.lock:
+            active = self.anchor.anchor is not None
+            alarm = self.anchor.sounding is not None
+            pending = bool(self.anchor.causes)  # ainda ha causa (silenciada)
+        wind = bool(CFG["wind_flag"]) and os.path.exists(CFG["wind_flag"])
+        with self.lock:
+            if alarm:
+                self.alarm_m = now
+            mode = kiosk_mode(active, alarm, wind)
+            if (mode is None and self.mode == "alarm" and active and not pending
+                    and now - self.alarm_m < CFG["alarm_hold_s"]):
+                mode = "alarm"  # sumiu sozinho agora ha pouco: segura, pra nao piscar
+            wind_rose = wind and not self.wind
+            self.wind = wind
+            if mode == "alarm":
+                self._backlight(now)
+            if mode != self.mode:
+                log.info("kiosk: %s -> %s (ancora %s, alarme %s, vento %s)",
+                         self.mode, mode, active, alarm, wind)
+                was = self.mode
+                self.mode = mode
+                self.raise_at = None
+                if mode is None:
+                    self._kill()
+                    return
+                self._keep_x(now)
+                self._wake_x(now)
+                # tela cheia -> alarme sem vento: a janela ja esta la, nao pisca
+                if CFG["kiosk"] and (was is None or self._dead() or (mode == "alarm" and wind)):
+                    self._relaunch(now)
+                return
+            if mode is None:
+                return
+            self._keep_x(now)
+            if now - self.last_wake >= 10:
+                self._wake_x(now)  # a DSI fica acesa a noite toda com a ancora no fundo
+            if not CFG["kiosk"]:
+                return
+            if self.proc is not None and self.proc.poll() is not None:
+                lived = now - self.last_launch
+                self.retry_s = 15.0 if lived > 60 else min(self.retry_s * 2, 300.0)
+                log.warning("kiosk: o Chromium fechou depois de %.0f s; tento de novo em %.0f s", lived, self.retry_s)
+                self.proc = None
+            if self.proc is None:
+                if now - self.last_launch >= self.retry_s:
+                    self._launch(now)  # caiu, ou o X ainda nao estava pronto no boot
+                return
+            relaunched = False
+            # TV liga/desliga (hotplug HDMI) muda o layout: a DSI troca de lugar. Reabre.
+            if self.geo and not CFG["geometry"] and now - self.last_geo_check >= 3:
+                self.last_geo_check = now
+                g = self._geometry(strict=True)
+                if g and g != self.geo:  # None = a DSI sumiu um instante no hotplug: espera
+                    log.info("kiosk: layout das telas mudou (%s -> %s): reabrindo", self.geo, g)
+                    self._relaunch(now)
+                    relaunched = True
+            # Sem mudar o lugar da DSI, o hotplug pode jogar a janela para a TV: a pagina diz
+            # onde esta a cada 2 s. Fora do lugar por 3 s: reabre (no maximo 3 vezes em 10 min).
+            self.where_fixes = [t for t in self.where_fixes if now - t < 600]
+            if not relaunched and now - self.last_where_check >= 2 and len(self.where_fixes) < 3:
+                self.last_where_check = now
+                with self.where_lock:
+                    w, wt = self.where, self.where_t
+                if w and now - wt < 6 and wt > self.last_launch + 3 and self.geo:
+                    if not placed_ok(w, self.geo):
+                        self.misplaced_since = self.misplaced_since or now
+                        if now - self.misplaced_since >= 3:
+                            log.info("kiosk: janela fora do %s: reabrindo", CFG["monitor"])
+                            self.misplaced_since = None
+                            self.where_fixes.append(now)
+                            if len(self.where_fixes) >= 3:
+                                log.warning("kiosk: 3 reaberturas em 10 min: pausando essa checagem")
+                            self._relaunch(now)
+                            relaunched = True
+                    else:
+                        self.misplaced_since = None
+            if mode == "alarm" and wind:
+                # O windscreen abriu (vento chegando) ou reabriu (hotplug) a janela dele por cima
+                # da nossa: reabre a nossa depois dele, pra o Silenciar ficar a vista.
+                if wind_rose or relaunched:
+                    self.raise_at = now + 6
+                elif self.raise_at is not None and now >= self.raise_at:
+                    self.raise_at = None
+                    log.info("kiosk: alarme com a tela do vento aberta: trazendo a janela para frente")
+                    self._relaunch(now)
+                else:
+                    self._raise(now)
+
+    def shutdown(self):
+        with self.lock:
+            self._kill()
+
+
+# --------------------------------------------------------------------------------------
 # HTTP + SSE
 # --------------------------------------------------------------------------------------
 def host_allowed(host_header):
@@ -1184,7 +1534,7 @@ def num_in(body, key, lo, hi):
     return v
 
 
-def make_handler(anchor, sound):
+def make_handler(anchor, sound, kiosk=None):
     streams = threading.BoundedSemaphore(CFG["max_streams"])
 
     def full_state():
@@ -1322,6 +1672,15 @@ def make_handler(anchor, sound):
                     anchor.silence()
                     anchor.tick(sound)  # para o som ja, sem esperar o proximo ciclo
                     ok, msg = True, ""
+                elif u == "/api/where":
+                    # so a janela do kiosk, aberta no proprio Pi, informa onde esta
+                    if not is_loopback(self.client_address[0]) or kiosk is None:
+                        return self._send(403, {"error": "local only"})
+                    w = {k: finite(body.get(k)) for k in ("x", "y", "ow", "oh", "sw", "sh", "dpr")}
+                    if any(v is None for v in w.values()):
+                        raise ValueError("posicao invalida")
+                    kiosk.report_where(w)
+                    return self._send(200, {"ok": True})
                 elif u == "/api/sound-test":
                     sound.test(5.0)
                     ok, msg = True, ""
@@ -1425,7 +1784,18 @@ def main():
 
     threading.Thread(target=signalk_reader, args=(anchor, stop), daemon=True).start()
     threading.Thread(target=saver, daemon=True).start()
-    httpd = Server((CFG["http_bind"], CFG["http_port"]), make_handler(anchor, sound))
+    kiosk = Kiosk(anchor)
+
+    def kiosk_loop():
+        while not stop.is_set():
+            try:
+                kiosk.tick()
+            except Exception:  # a tela nunca derruba o alarme
+                log.exception("erro no kiosk")
+            stop.wait(1.0)
+
+    threading.Thread(target=kiosk_loop, daemon=True).start()
+    httpd = Server((CFG["http_bind"], CFG["http_port"]), make_handler(anchor, sound, kiosk))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log.info("anchorscreen %s: alarme de ancora em http://%s:%s/", __version__, CFG["http_bind"], CFG["http_port"])
 
@@ -1437,6 +1807,7 @@ def main():
         stop.wait(1.0)
 
     sound.shutdown()
+    kiosk.shutdown()
     anchor.save(force=True)
     set_flag(CFG["flag_alarm"], False)
     set_flag(CFG["flag_active"], False)
