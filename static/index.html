@@ -651,6 +651,20 @@
   } else {
     connect();
   }
+
+  // kiosk da DSI: conta ao anchorscreen onde a janela esta de verdade (hotplug da TV pode
+  // jogar a janela para outra tela; ele reabre no lugar certo). So aceito vindo do proprio Pi.
+  if (onPi && new URLSearchParams(location.search).get("kiosk") === "1") {
+    document.title = "anchorscreen kiosk";  // nome da janela: o anchorscreen a traz para frente no alarme
+    const where = () => fetch("/api/where", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Anchorscreen": "1" },
+      body: JSON.stringify({ x: window.screenX, y: window.screenY, ow: window.outerWidth, oh: window.outerHeight,
+                             sw: screen.width, sh: screen.height, dpr: window.devicePixelRatio || 1 }),
+    }).catch(() => {});
+    where();
+    setInterval(where, 2000);
+  }
 })();
 </script>
 </body>

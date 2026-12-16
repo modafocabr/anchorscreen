@@ -7,6 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
+### Added
+- Kiosk on the DSI screen: while the anchor is down the page opens full screen on the DSI (Chromium, monitor found
+  with `xrandr --listmonitors`) and the screen stays on all night. While windscreen's screen is open
+  (`/dev/shm/wind_active`) the DSI is left to it, except on alarms, when anchorscreen comes to the front until the
+  alarm clears or is silenced.
+- The window is reopened on the DSI after a TV hotplug (layout change, or the page reporting it is elsewhere).
+- During an alarm, if windscreen opens or reopens its window, anchorscreen reopens its own after it (and raises it
+  with `xdotool`, if installed). An alarm that clears by itself keeps the window `AS_ALARM_HOLD_S` longer.
+- DSI backlight turned on on alarms (`AS_BACKLIGHT`).
+- `install.sh` / `uninstall.sh`: systemd service, checks for Chromium, xset, xrandr, aplay, the audio group, a busy
+  port and Wayland, and the `screen-idle.sh` line that keeps the screen on while anchored.
+
 ## [0.1.0] - 2026-12-16
 
 First working version, tested against the simulator (not yet on the boat).
@@ -35,5 +49,6 @@ First working version, tested against the simulator (not yet on the boat).
 - Signal K and plugin simulator (`tools/sim_signalk.py`) and unit tests.
 - Repository skeleton: English and Portuguese READMEs, MIT license, changelog and pull request template.
 
-[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/modafocabr/anchorscreen/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/modafocabr/anchorscreen/releases/tag/v0.1.0

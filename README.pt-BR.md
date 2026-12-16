@@ -10,9 +10,9 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
 **[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
 instala e roda sozinho.
 
-> **Situação: 0.1.0, em desenvolvimento.** O serviço, a página, o som e as vigias funcionam e foram testados com o
-> simulador, mas ainda não no barco. Falta, antes de uma noite de fundeio de verdade: o instalador e o serviço
-> systemd, o kiosk na telinha DSI e a tela dividida com o windscreen. Ver o [changelog](CHANGELOG.md).
+> **Situação: 0.2.0, em desenvolvimento.** O serviço, a página, o som, as vigias, o instalador e o kiosk na
+> telinha DSI foram testados com o simulador, mas ainda não no barco. Falta: a tela meio a meio com o windscreen
+> (planejada). Ver o [changelog](CHANGELOG.md).
 
 ![Fundeado](docs/img/screen-day.png)
 
@@ -106,6 +106,57 @@ O que o plugin faz, pelo código dele ([`src/index.ts`](https://github.com/sbend
    Qual permissão o servidor exige de verdade nas rotas REST do plugin ainda vai ser conferido no nosso Pi; se um
    comando falhar, a página mostra a resposta do servidor.
 
+## Instalando no Pi
+
+Raspberry Pi OS / OpenPlotter com desktop **X11** (não Wayland), Python 3.7+, Chromium, `aplay` (alsa-utils).
+
+```bash
+git clone https://github.com/modafocabr/anchorscreen.git ~/anchorscreen-src
+cd ~/anchorscreen-src && bash install.sh
+```
+
+O instalador copia o app para `~/anchorscreen`, cria o `anchorscreen.env` a partir do exemplo (só na primeira
+vez), instala e liga o serviço systemd `anchorscreen` (com o seu usuário, `DISPLAY=:0`) e avisa o que faltar
+(Chromium, `xset`, `xrandr`, `aplay`, grupo `audio`, porta ocupada, Wayland). Depois, crie o token do Signal K (ver
+Requisitos) e aperte **Testar som** na página.
+
+Atualizar: `cd ~/anchorscreen-src && git pull && bash install.sh` (configuração, token e estado ficam).
+Remover: `bash ~/anchorscreen/uninstall.sh` (configuração, token e estado ficam).
+
+## A telinha DSI
+
+Com a âncora no fundo, o anchorscreen abre sozinho em tela cheia na telinha DSI do Pi (Chromium em modo kiosk,
+monitor achado pelo `xrandr --listmonitors`) e deixa ela acesa a noite toda: acorda o X a cada 10 s e desliga o
+protetor de tela/DPMS do X (`AS_NO_DPMS`; fica desligado até o X reiniciar, como no windscreen). As cores seguem o sol
+(vermelho de noite). No nosso barco o touch da DSI não funciona: a página é usada com o mouse, e silenciar também
+funciona pelo celular.
+
+| Âncora no fundo | Tela de vento aberta (`/dev/shm/wind_active`) | Alarme tocando | Na DSI |
+|---|---|---|---|
+| não | – | – | nada do anchorscreen |
+| sim | não | não | anchorscreen, tela cheia |
+| sim | sim | não | windscreen, como hoje |
+| sim | tanto faz | sim | **anchorscreen, tela cheia, por cima**, até o alarme acabar ou ser silenciado |
+
+"Alarme tocando" é qualquer coisa que o Pi esteja tocando: fora do raio, raio de aviso e falhas. Silenciar devolve a
+DSI para o windscreen na hora; um alarme que acaba sozinho segura a janela mais `AS_ALARM_HOLD_S` (15 s), para um
+barco bem no limite do raio não fazer a tela piscar. Se o windscreen abrir ou reabrir a janela dele durante um
+alarme (vento chegando, TV ligando), o anchorscreen reabre a sua depois, para o **Silenciar** ficar à vista; com o
+`xdotool` instalado (opcional) ele também traz a janela para frente a cada 5 s. Qual janela fica por cima quem
+decide é o gerenciador de janelas do desktop: a conferir no barco.
+
+No alarme ele também acende o backlight da DSI (`/sys/class/backlight`, `AS_BACKLIGHT`). Quando a TV liga ou
+desliga, a DSI muda de lugar no desktop; o anchorscreen percebe (pelo layout e por onde a página diz que a janela
+está) e reabre a janela na DSI. Ele só lê o layout das telas: nunca troca modo de vídeo.
+
+Se você usa o [`screen-idle.sh`](https://github.com/modafocabr/windscreen/blob/main/tools/screen-idle.sh) do
+windscreen (apaga o backlight depois de 1 min sem mexer), o instalador acrescenta uma linha para ele não apagar
+enquanto existir `/dev/shm/anchor_active` (backup em `screen-idle.sh.bak-anchorscreen`; o desinstalador tira a linha).
+
+Planejado: windscreen e anchorscreen lado a lado (meio a meio) com os instrumentos ligados e a âncora no fundo.
+Precisa de mudança no windscreen, e uma janela que não é tela cheia se comporta diferente no gerenciador de
+janelas do desktop, então vai ser feito e conferido no barco.
+
 ## Testando sem barco
 
 ```bash
@@ -146,6 +197,14 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_PLUGIN_STALE_S` | `90` | segundos sem o plugin publicar antes de alarmar |
 | `AS_STATE` | `~/anchorscreen/anchorscreen-state.json` | âncora, raio e trilha lembrados |
 | `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | arquivos-sinal da tela dividida e do script da luz de fundo |
+| `AS_KIOSK` | `1` | abre a página sozinho na DSI; `0` = não abre (o X continua sendo acordado no alarme) |
+| `AS_MONITOR` | `DSI` | nome do monitor (ou parte dele) no `xrandr --listmonitors` |
+| `AS_GEOMETRY` | *(vazio)* | `x,y,w,h` fixo em vez de procurar o monitor |
+| `AS_WIND_FLAG` | `/dev/shm/wind_active` | arquivo do windscreen: enquanto existir, a DSI fica com o windscreen (menos no alarme); vazio = ignora |
+| `AS_NO_DPMS` | `1` | desliga protetor de tela/DPMS do X com a âncora no fundo (quem apaga é o backlight) |
+| `AS_BACKLIGHT` | *(o primeiro de `/sys/class/backlight`)* | backlight aceso no alarme; `off` = não mexe |
+| `AS_ALARM_HOLD_S` | `15` | segundos que a janela do alarme fica depois de ele acabar sozinho (com o windscreen aberto) |
+| `AS_DISPLAY` / `AS_XAUTHORITY` / `AS_PROFILE` | `:0` / `~/.Xauthority` / `~/.anchorscreen-chromium` | display do X e o perfil próprio do Chromium do kiosk |
 
 ## API
 
@@ -160,6 +219,7 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | `POST /api/raise` | `{"confirm": true}` |
 | `POST /api/silence` | silencia o que está tocando (ver Recursos) |
 | `POST /api/sound-test` | toca a sirene por 5 s no Pi |
+| `POST /api/where` | a janela do kiosk informa onde está (só do próprio Pi) |
 
 Os `POST` precisam do cabeçalho `X-Anchorscreen: 1` (ver Segurança). `?theme=day|night` força o tema.
 

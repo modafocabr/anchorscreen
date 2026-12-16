@@ -412,3 +412,251 @@ class TestSounds(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------------------
+# Kiosk (DSI). xrandr, xset and Chromium are fakes: nothing touches a real display.
+# ---------------------------------------------------------------------------------------
+XRANDR_TV_AND_DSI = ("Monitors: 2\n"
+                     " 0: +*HDMI-2 1920/509x1080/286+0+0  HDMI-2\n"
+                     " 1: +DSI-1 800/155x480/86+1920+0  DSI-1\n")
+XRANDR_DSI_ONLY = "Monitors: 1\n 0: +*DSI-1 800/155x480/86+0+0  DSI-1\n"
+
+
+class FakeProc:
+    n = 0
+
+    def __init__(self):
+        FakeProc.n += 1
+        self.pid = 1000 + FakeProc.n
+        self.alive = True
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def terminate(self):
+        self.alive = False
+
+    kill = terminate
+
+    def wait(self, t=None):
+        self.alive = False
+        return 0
+
+
+class TestKioskHelpers(unittest.TestCase):
+    def test_parse_monitors(self):
+        self.assertEqual(A.parse_monitors(XRANDR_TV_AND_DSI, "DSI"), [1920, 0, 800, 480])
+        self.assertEqual(A.parse_monitors(XRANDR_DSI_ONLY, "DSI"), [0, 0, 800, 480])
+        self.assertIsNone(A.parse_monitors(XRANDR_TV_AND_DSI, "DP"))
+        self.assertIsNone(A.parse_monitors("", "DSI"))
+
+    def test_mode_table(self):
+        # (anchor down, alarm, wind screen open) -> what anchorscreen shows on the DSI
+        self.assertIsNone(A.kiosk_mode(False, False, False))
+        self.assertIsNone(A.kiosk_mode(False, True, True))    # leftover alarm without anchor
+        self.assertEqual(A.kiosk_mode(True, False, False), "full")
+        self.assertIsNone(A.kiosk_mode(True, False, True))    # the wind screen keeps the DSI
+        self.assertEqual(A.kiosk_mode(True, True, True), "alarm")
+        self.assertEqual(A.kiosk_mode(True, True, False), "alarm")
+
+    def test_placed_ok(self):
+        g = [1920, 0, 800, 480]
+        on_dsi = {"x": 1920, "y": 0, "ow": 800, "oh": 480, "sw": 800, "sh": 480, "dpr": 1}
+        on_tv = {"x": 0, "y": 0, "ow": 800, "oh": 480, "sw": 1920, "sh": 1080, "dpr": 1}
+        self.assertTrue(A.placed_ok(on_dsi, g))
+        self.assertFalse(A.placed_ok(on_tv, g))
+        self.assertTrue(A.placed_ok({"x": "?"}, g))  # odd report: leave it alone
+
+
+class TestKiosk(Base):
+    def setUp(self):
+        super().setUp()
+        self.t = 1000.0
+        self.xrandr = XRANDR_TV_AND_DSI
+        self.calls, self.launched = [], []
+        self.wind = os.path.join(self.tmp, "wind_active")
+        A.CFG.update({"kiosk": True, "wind_flag": self.wind, "backlight": "off", "geometry": "",
+                      "monitor": "DSI", "no_dpms": True, "http_port": 8100})
+        self.k = A.Kiosk(self.a, run=self.fake_run, popen=self.fake_popen, clock=lambda: self.t)
+        self.k._browser = lambda: "chromium"
+
+    def fake_run(self, args, **kw):
+        self.calls.append(list(args))
+
+        class R:
+            stdout = self.xrandr if args[0] == "xrandr" else ""
+        return R()
+
+    def fake_popen(self, args, **kw):
+        p = FakeProc()
+        self.launched.append((args, p))
+        return p
+
+    def step(self, secs=1.0, n=1):
+        for _ in range(n):
+            self.t += secs
+            self.k.tick()
+
+    def set_wind(self, on):
+        if on:
+            open(self.wind, "w").close()
+        elif os.path.exists(self.wind):
+            os.remove(self.wind)
+
+    def alive(self):
+        return self.k.proc is not None and self.k.proc.alive
+
+    def test_never_changes_video_mode(self):
+        self.anchored()
+        self.step(n=5)
+        self.xrandr = XRANDR_DSI_ONLY
+        self.step(n=5)
+        for c in self.calls:
+            if c[0] == "xrandr":
+                self.assertEqual(c, ["xrandr", "--listmonitors"])
+
+    def test_opens_full_screen_on_the_dsi_when_anchored(self):
+        self.step()
+        self.assertEqual(self.launched, [])
+        self.anchored()
+        self.step()
+        self.assertEqual(len(self.launched), 1)
+        args = self.launched[0][0]
+        self.assertIn("--kiosk", args)
+        self.assertIn("--window-position=1920,0", args)
+        self.assertIn("--window-size=800,480", args)
+        self.assertIn("--app=http://localhost:8100/?kiosk=1", args)
+        self.assertIn(["xset", "dpms", "force", "on"], self.calls)
+        self.step(n=20)
+        self.assertEqual(len(self.launched), 1)  # stays open, no flicker
+
+    def test_wind_screen_keeps_the_dsi_until_the_alarm(self):
+        self.set_wind(True)
+        self.anchored()
+        self.step(n=3)
+        self.assertEqual(self.launched, [])
+        with self.a.lock:
+            self.a.sounding = "alarm"
+        self.step()
+        self.assertEqual(len(self.launched), 1)   # on top of the wind screen
+        self.assertTrue(self.alive())
+        self.silence()
+        self.step()
+        self.assertFalse(self.alive())            # back to the wind screen
+
+    def silence(self):
+        with self.a.lock:
+            self.a.sounding = None
+            self.a.causes = [{"id": "plugin_out", "silenced": True}]
+
+    def clear(self):
+        with self.a.lock:
+            self.a.sounding = None
+            self.a.causes = []
+
+    def alarm(self):
+        with self.a.lock:
+            self.a.sounding = "alarm"
+            self.a.causes = [{"id": "plugin_out", "silenced": False}]
+
+    def test_alarm_that_clears_by_itself_is_held_to_avoid_flicker(self):
+        self.set_wind(True)
+        self.anchored()
+        self.step()
+        self.alarm()
+        self.step()
+        self.clear()                               # boat back inside the radius
+        self.step(n=5)
+        self.assertTrue(self.alive())
+        self.alarm()                               # out again: same window, no relaunch
+        self.step()
+        self.clear()
+        self.step(n=20)
+        self.assertFalse(self.alive())
+        self.assertEqual(len(self.launched), 1)
+
+    def test_wind_screen_opening_during_alarm_is_covered_again(self):
+        self.anchored()
+        self.step()
+        self.alarm()
+        self.step()
+        self.set_wind(True)                        # windscreen opens its window on top
+        self.step(n=3)
+        self.assertEqual(len(self.launched), 1)
+        self.step(n=5)
+        self.assertEqual(len(self.launched), 2)   # ours again, after it
+        self.step(n=20)
+        self.assertEqual(len(self.launched), 2)
+
+    def test_alarm_without_wind_does_not_reopen(self):
+        self.anchored()
+        self.step()
+        with self.a.lock:
+            self.a.sounding = "alarm"
+        self.step(n=3)
+        with self.a.lock:
+            self.a.sounding = None
+        self.step(n=3)
+        self.assertEqual(len(self.launched), 1)
+        self.assertTrue(self.alive())
+
+    def test_wind_opens_while_anchored_closes_ours(self):
+        self.anchored()
+        self.step()
+        self.set_wind(True)
+        self.step()
+        self.assertFalse(self.alive())
+        self.set_wind(False)                       # instruments off: full screen again
+        self.step()
+        self.assertTrue(self.alive())
+        self.assertEqual(len(self.launched), 2)
+
+    def test_raise_closes(self):
+        self.anchored()
+        self.step()
+        self.a.on_value("navigation.anchor.position", None)
+        self.step()
+        self.assertFalse(self.alive())
+
+    def test_crashed_browser_is_reopened(self):
+        self.anchored()
+        self.step()
+        self.step(n=100)                          # ran fine for a while
+        self.k.proc.alive = False
+        self.step()
+        self.assertEqual(len(self.launched), 2)   # had been fine: reopens right away
+
+    def test_browser_that_keeps_crashing_backs_off(self):
+        self.anchored()
+        self.step()
+        self.k.proc.alive = False                 # dies right away
+        self.step(n=20)
+        self.assertEqual(len(self.launched), 1)   # 30 s, not 15
+        self.step(n=12)
+        self.assertEqual(len(self.launched), 2)
+
+    def test_tv_hotplug_moves_the_dsi(self):
+        self.anchored()
+        self.step()
+        self.xrandr = XRANDR_DSI_ONLY             # TV off: the DSI is now at 0,0
+        self.step(n=4)
+        self.assertEqual(len(self.launched), 2)
+        self.assertIn("--window-position=0,0", self.launched[1][0])
+
+    def test_window_thrown_to_the_tv_is_reopened(self):
+        self.anchored()
+        self.step()
+        self.step(n=5)
+        on_tv = {"x": 0, "y": 0, "ow": 800, "oh": 480, "sw": 1920, "sh": 1080, "dpr": 1}
+        for _ in range(6):
+            self.k.report_where(on_tv)
+            self.step()
+        self.assertEqual(len(self.launched), 2)
+
+    def test_kiosk_off_still_wakes_the_screen(self):
+        A.CFG["kiosk"] = False
+        self.anchored()
+        self.step(n=12)
+        self.assertEqual(self.launched, [])
+        self.assertIn(["xset", "dpms", "force", "on"], self.calls)
