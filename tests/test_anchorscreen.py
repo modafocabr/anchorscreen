@@ -456,7 +456,7 @@ class TestKioskHelpers(unittest.TestCase):
         self.assertIsNone(A.kiosk_mode(False, False, False))
         self.assertIsNone(A.kiosk_mode(False, True, True))    # leftover alarm without anchor
         self.assertEqual(A.kiosk_mode(True, False, False), "full")
-        self.assertIsNone(A.kiosk_mode(True, False, True))    # the wind screen keeps the DSI
+        self.assertEqual(A.kiosk_mode(True, False, True), "split")  # wind and anchor side by side
         self.assertEqual(A.kiosk_mode(True, True, True), "alarm")
         self.assertEqual(A.kiosk_mode(True, True, False), "alarm")
 
@@ -476,8 +476,9 @@ class TestKiosk(Base):
         self.xrandr = XRANDR_TV_AND_DSI
         self.calls, self.launched = [], []
         self.wind = os.path.join(self.tmp, "wind_active")
+        self.screen_flag = os.path.join(self.tmp, "anchor_screen")
         A.CFG.update({"kiosk": True, "wind_flag": self.wind, "backlight": "off", "geometry": "",
-                      "monitor": "DSI", "no_dpms": True, "http_port": 8100})
+                      "monitor": "DSI", "no_dpms": True, "http_port": 8100, "flag_screen": self.screen_flag})
         self.k = A.Kiosk(self.a, run=self.fake_run, popen=self.fake_popen, clock=lambda: self.t)
         self.k._browser = lambda: "chromium"
 
@@ -526,24 +527,10 @@ class TestKiosk(Base):
         self.assertIn("--kiosk", args)
         self.assertIn("--window-position=1920,0", args)
         self.assertIn("--window-size=800,480", args)
-        self.assertIn("--app=http://localhost:8100/?kiosk=1", args)
+        self.assertIn("--app=http://localhost:8100/kiosk", args)
         self.assertIn(["xset", "dpms", "force", "on"], self.calls)
         self.step(n=20)
         self.assertEqual(len(self.launched), 1)  # stays open, no flicker
-
-    def test_wind_screen_keeps_the_dsi_until_the_alarm(self):
-        self.set_wind(True)
-        self.anchored()
-        self.step(n=3)
-        self.assertEqual(self.launched, [])
-        with self.a.lock:
-            self.a.sounding = "alarm"
-        self.step()
-        self.assertEqual(len(self.launched), 1)   # on top of the wind screen
-        self.assertTrue(self.alive())
-        self.silence()
-        self.step()
-        self.assertFalse(self.alive())            # back to the wind screen
 
     def silence(self):
         with self.a.lock:
@@ -560,57 +547,84 @@ class TestKiosk(Base):
             self.a.sounding = "alarm"
             self.a.causes = [{"id": "plugin_out", "silenced": False}]
 
+    def test_split_alarm_and_back_in_the_same_window(self):
+        self.set_wind(True)
+        self.anchored()
+        self.step()
+        self.assertEqual(self.k.screen(), "split")
+        self.alarm()
+        self.step()
+        self.assertEqual(self.k.screen(), "alarm")
+        self.silence()
+        self.step()
+        self.assertEqual(self.k.screen(), "split")   # silenced: back to side by side at once
+        self.set_wind(False)
+        self.step()
+        self.assertEqual(self.k.screen(), "full")
+        self.assertEqual(len(self.launched), 1)      # one window the whole time, no flicker
+        self.assertTrue(self.alive())
+
     def test_alarm_that_clears_by_itself_is_held_to_avoid_flicker(self):
         self.set_wind(True)
         self.anchored()
         self.step()
         self.alarm()
         self.step()
-        self.clear()                               # boat back inside the radius
+        self.clear()                                 # boat back inside the radius
         self.step(n=5)
-        self.assertTrue(self.alive())
-        self.alarm()                               # out again: same window, no relaunch
-        self.step()
-        self.clear()
-        self.step(n=20)
-        self.assertFalse(self.alive())
+        self.assertEqual(self.k.screen(), "alarm")
+        self.step(n=15)
+        self.assertEqual(self.k.screen(), "split")
         self.assertEqual(len(self.launched), 1)
 
-    def test_wind_screen_opening_during_alarm_is_covered_again(self):
-        self.anchored()
-        self.step()
-        self.alarm()
-        self.step()
-        self.set_wind(True)                        # windscreen opens its window on top
-        self.step(n=3)
-        self.assertEqual(len(self.launched), 1)
-        self.step(n=5)
-        self.assertEqual(len(self.launched), 2)   # ours again, after it
-        self.step(n=20)
-        self.assertEqual(len(self.launched), 2)
-
-    def test_alarm_without_wind_does_not_reopen(self):
-        self.anchored()
-        self.step()
-        with self.a.lock:
-            self.a.sounding = "alarm"
-        self.step(n=3)
-        with self.a.lock:
-            self.a.sounding = None
-        self.step(n=3)
-        self.assertEqual(len(self.launched), 1)
-        self.assertTrue(self.alive())
-
-    def test_wind_opens_while_anchored_closes_ours(self):
-        self.anchored()
-        self.step()
+    def test_stale_wind_flag_is_ignored(self):
         self.set_wind(True)
+        old = time.time() - 300                      # windscreen died without removing it
+        os.utime(self.wind, (old, old))
+        self.anchored()
         self.step()
-        self.assertFalse(self.alive())
-        self.set_wind(False)                       # instruments off: full screen again
+        self.assertEqual(self.k.screen(), "full")
+
+    def test_screen_flag_only_while_our_window_is_up(self):
         self.step()
-        self.assertTrue(self.alive())
-        self.assertEqual(len(self.launched), 2)
+        self.assertFalse(os.path.exists(self.screen_flag))
+        self.anchored()
+        self.step()
+        self.assertTrue(os.path.exists(self.screen_flag))   # windscreen leaves the DSI to us
+        self.a.on_value("navigation.anchor.position", None)
+        self.step()
+        self.assertFalse(os.path.exists(self.screen_flag))
+
+    def test_no_screen_flag_without_a_window(self):
+        A.CFG["kiosk"] = False                                # phones only
+        self.anchored()
+        self.step(n=3)
+        self.assertFalse(os.path.exists(self.screen_flag))   # windscreen keeps showing the wind
+
+    def test_screen_flag_dropped_when_chromium_never_opens(self):
+        self.k._browser = lambda: None
+        self.anchored()
+        self.step()
+        self.assertTrue(os.path.exists(self.screen_flag))   # grace while (re)opening
+        self.step(n=31)
+        self.assertFalse(os.path.exists(self.screen_flag))
+
+    def test_screen_jumps_to_alarm_at_once(self):
+        self.set_wind(True)
+        self.anchored()
+        self.step()
+        self.assertEqual(self.k.screen(alarm=True), "alarm")
+        self.assertEqual(self.k.screen(alarm=False), "split")
+
+    def test_anchor_flag_is_renewed(self):
+        flag = os.path.join(self.tmp, "anchor_active")
+        A.set_flag(flag, True)
+        old = time.time() - 30
+        os.utime(flag, (old, old))
+        A.set_flag(flag, True)
+        self.assertLess(time.time() - os.stat(flag).st_mtime, 5)
+        A.set_flag(flag, False)
+        self.assertFalse(os.path.exists(flag))
 
     def test_raise_closes(self):
         self.anchored()

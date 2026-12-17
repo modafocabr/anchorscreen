@@ -36,7 +36,6 @@ else
 fi
 command -v xset >/dev/null || echo "WARNING: xset not found (apt install x11-xserver-utils) - X may blank the screen"
 command -v xrandr >/dev/null || echo "WARNING: xrandr not found - set AS_GEOMETRY in anchorscreen.env"
-command -v xdotool >/dev/null || echo "note: xdotool not found (optional, apt install xdotool) - helps keep the alarm window above windscreen's"
 if command -v aplay >/dev/null; then
   echo "aplay ok"
 else
@@ -144,7 +143,7 @@ IP=$(hostname -I | awk '{print $1}')
 echo
 echo "== Done =="
 if [ ! -s "$DEST/sk-token" ] && ! grep -q '^AS_SK_TOKEN=.' "$DEST/anchorscreen.env"; then
-  echo "NEXT: create the Signal K token (read/write user) - see README, 'Requirements'."
+  echo "NEXT: create the Signal K token (admin user) - see README, 'Requirements'."
 fi
 echo "Local screen: opens by itself on the DSI while the anchor is down."
 echo "Network:      http://$IP:$PORT/"

@@ -10,9 +10,9 @@ Built aboard S/V *Sailing Utopia* (Skysail 39). Sister project of
 **[windscreen](https://github.com/modafocabr/windscreen)**, the wind display. The two are independent: each one
 installs and runs on its own.
 
-> **Status: 0.2.0, under development.** The service, the page, the sound, the watchdogs, the installer and the
-> kiosk on the DSI screen are tested against the simulator, but not yet on the boat. Still missing: the half/half
-> screen shared with windscreen (planned). See the [changelog](CHANGELOG.md).
+> **Status: 0.3.0, under development.** Installed and working on our Pi (commands, kiosk on the DSI). The
+> half/half screen with windscreen is tested against the simulators and still to be confirmed on the boat. See
+> the [changelog](CHANGELOG.md).
 
 ![Anchored](docs/img/screen-day.png)
 
@@ -96,16 +96,19 @@ What the plugin does, from its source ([`src/index.ts`](https://github.com/sbend
 1. **signalk-anchoralarm-plugin** installed and enabled (Signal K admin → Appstore). Set your boat's dimensions and
    the GPS antenna position in Server → Settings, and review the plugin settings: State, Warning Percentage and its
    notification, Fudge Factor, No position alarm, Incomplete Anchor Alarm Time.
-2. **A Signal K user with read/write permission** for anchorscreen, because the plugin commands write. With
+2. **A Signal K user with Admin permission** for anchorscreen. Signal K only lets a plugin's REST routes
+   (`/plugins/anchoralarm/...`) be used by an admin, unless the plugin declares a lower permission for them, and
+   signalk-anchoralarm-plugin 2.0.1 doesn't ([`tokensecurity.ts`](https://github.com/SignalK/signalk-server/blob/master/src/tokensecurity.ts),
+   `pluginAuthenticationMiddleware`; with Read/Write the page shows "o token precisa de permissão de escrita"). With
    security on:
-   1. Signal K admin, **Security → Users → Add**: User ID `anchorscreen`, any password, Permissions **Read/Write**.
+   1. Signal K admin, **Security → Users → Add**: User ID `anchorscreen`, any password, Permissions **Admin**.
    2. On the Pi:
       ```bash
       "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u anchorscreen -e 10y -s ~/.signalk/security.json > ~/anchorscreen/sk-token
       chmod 600 ~/anchorscreen/sk-token
       ```
-   Which permission the server really requires for the plugin's REST routes is still to be confirmed on our Pi;
-   if a command fails, the page shows the server's answer.
+   The token stays on the Pi only, readable only by its user. If a command fails, the page shows the server's
+   answer.
 
 ## Installing on the Pi
 
@@ -132,19 +135,24 @@ X screen saver/DPMS (`AS_NO_DPMS`; it stays off until X restarts, as with windsc
 night). The DSI has no working touch on our boat: the page is used with the mouse, and silencing also works from
 a phone.
 
-| Anchor down | Wind screen open (`/dev/shm/wind_active`) | Alarm ringing | On the DSI |
-|---|---|---|---|
-| no | – | – | nothing from anchorscreen |
-| yes | no | no | anchorscreen, full screen |
-| yes | yes | no | windscreen, as today |
-| yes | any | yes | **anchorscreen, full screen, on top**, until the alarm clears or is silenced |
+![Wind and anchor side by side](docs/img/split-night.png)
 
-"Alarm ringing" is anything the Pi is sounding: outside the radius, the warning radius and faults. Silencing returns
-the DSI to windscreen at once; an alarm that clears by itself keeps the window `AS_ALARM_HOLD_S` (15 s) longer, so a
-boat right at the edge of the radius doesn't make the screen flicker. If windscreen opens or reopens its window
-during an alarm (wind arriving, TV hotplug), anchorscreen reopens its own after it so **Silenciar** stays visible;
-with `xdotool` installed (optional) it also raises its window every 5 s. Which window ends up on top is decided by
-the desktop's window manager: to be confirmed on the boat.
+| Anchor down | Instruments on (`/dev/shm/wind_active`) | Alarm ringing | On the DSI |
+|---|---|---|---|
+| no | – | – | nothing from anchorscreen (windscreen as usual) |
+| yes | no | no | anchor, full screen |
+| yes | yes | no | **wind and anchor side by side**, compact |
+| yes | any | yes | **anchor, full screen**, until the alarm clears or is silenced |
+
+It is always one full-screen window (`/kiosk`): a frame page that shows the anchor page alone or next to windscreen's
+page in its compact layout (`AS_WIND_URL`, default `http://localhost:8099/?layout=half`; anchor on the right,
+`AS_SPLIT_SIDE`). Switching layouts doesn't close or reopen anything. **Side by side needs windscreen 1.2.0 or
+later**, which leaves the DSI to anchorscreen while `/dev/shm/anchor_active` exists; an older windscreen opens its
+own window on top.
+
+"Alarm ringing" is anything the Pi is sounding: outside the radius, the warning radius and faults. Silencing goes back
+to side by side at once; an alarm that clears by itself keeps the full screen `AS_ALARM_HOLD_S` (15 s) longer, so a
+boat right at the edge of the radius doesn't make the screen flicker.
 
 On an alarm it also turns the DSI backlight on (`/sys/class/backlight`, `AS_BACKLIGHT`). When the TV is switched on
 or off the DSI moves in the desktop layout; anchorscreen notices (the layout, and where the page says its window
@@ -154,9 +162,10 @@ If you use windscreen's [`screen-idle.sh`](https://github.com/modafocabr/windscr
 (backlight off after 1 min without input), the installer adds one line so it doesn't turn the screen off while
 `/dev/shm/anchor_active` exists (backup in `screen-idle.sh.bak-anchorscreen`; the uninstaller removes the line).
 
-Planned: windscreen and anchorscreen side by side (half/half) when the instruments are on and the anchor is down.
-It needs changes in windscreen, and a window that isn't full screen behaves differently under the desktop's
-window manager, so it will be done and checked on the boat.
+Both apps only share flag files in `/dev/shm`: `anchor_screen` (anchorscreen's window is on the DSI, renewed every
+10 s) and `wind_active` (instruments on, renewed every second). A flag older than 60 s is ignored, so an app that died
+without cleaning up never hides the other; with `AS_KIOSK=0`, or if Chromium can't open, there is no `anchor_screen`
+and windscreen keeps showing the wind as before.
 
 ## Testing without a boat
 
@@ -181,7 +190,7 @@ All optional, see [anchorscreen.env.example](anchorscreen.env.example):
 | Variable | Default | |
 |---|---|---|
 | `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | Signal K server |
-| `AS_SK_TOKEN_FILE` | `~/anchorscreen/sk-token` | file with the Signal K token (read/write user) |
+| `AS_SK_TOKEN_FILE` | `~/anchorscreen/sk-token` | file with the Signal K token (admin user, see Requirements) |
 | `AS_SK_TOKEN` | *(empty)* | the token itself; takes priority over the file |
 | `AS_HTTP_BIND` / `AS_HTTP_PORT` | `0.0.0.0` / `8100` | page and API |
 | `AS_ALLOWED_NETS` | loopback, private networks, Tailscale | client networks allowed (see Security) |
@@ -197,14 +206,17 @@ All optional, see [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_POS_STALE_S` | `30` | seconds without GPS position before alarming |
 | `AS_PLUGIN_STALE_S` | `90` | seconds without the plugin publishing before alarming |
 | `AS_STATE` | `~/anchorscreen/anchorscreen-state.json` | remembered anchor, radius and track |
-| `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | flag files for the shared screen and the backlight script |
+| `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | anchor down / alarm ringing, for the backlight script and your own scripts |
+| `AS_FLAG_SCREEN` | `/dev/shm/anchor_screen` | kept while anchorscreen's window is on the DSI; windscreen 1.2+ then doesn't open its own |
 | `AS_KIOSK` | `1` | open the page on the DSI by itself; `0` = don't (X is still woken up on alarms) |
 | `AS_MONITOR` | `DSI` | monitor name (or part of it) in `xrandr --listmonitors` |
 | `AS_GEOMETRY` | *(empty)* | fixed `x,y,w,h` instead of looking the monitor up |
-| `AS_WIND_FLAG` | `/dev/shm/wind_active` | windscreen's flag: while it exists the DSI is left to windscreen (except on alarms); empty = ignore |
+| `AS_WIND_FLAG` | `/dev/shm/wind_active` | windscreen's flag: while it is fresh the DSI shows wind and anchor side by side; empty = ignore |
+| `AS_WIND_URL` | `http://localhost:8099/?layout=half` | windscreen's compact page shown in the left half |
+| `AS_SPLIT_SIDE` | `right` | side of the anchor in the half/half screen (`right` or `left`) |
 | `AS_NO_DPMS` | `1` | turn off X screen saver/DPMS while anchored (blanking is left to the backlight) |
 | `AS_BACKLIGHT` | *(first in `/sys/class/backlight`)* | backlight turned on on alarms; `off` = don't touch it |
-| `AS_ALARM_HOLD_S` | `15` | seconds the alarm window stays after an alarm clears by itself (with windscreen open) |
+| `AS_ALARM_HOLD_S` | `15` | seconds the alarm stays full screen after it clears by itself (instruments on) |
 | `AS_DISPLAY` / `AS_XAUTHORITY` / `AS_PROFILE` | `:0` / `~/.Xauthority` / `~/.anchorscreen-chromium` | X display and the kiosk's own Chromium profile |
 
 ## API
@@ -220,6 +232,7 @@ All optional, see [anchorscreen.env.example](anchorscreen.env.example):
 | `POST /api/raise` | `{"confirm": true}` |
 | `POST /api/silence` | silence what is ringing (see Features) |
 | `POST /api/sound-test` | play the siren for 5 s on the Pi |
+| `GET /kiosk` | the DSI frame page (from the Pi itself only) |
 | `POST /api/where` | the kiosk window reports where it is (from the Pi itself only) |
 
 `POST` requests need the header `X-Anchorscreen: 1` (see Security). Add `?theme=day|night` to force the theme.
@@ -238,7 +251,8 @@ Within that, anchorscreen protects the commands against other websites open on a
 - commands need a custom header, which makes a browser on another site send a CORS preflight that anchorscreen
   refuses, and a cross-site `Origin` is refused;
 - only IP addresses, `localhost` and the names in `AS_ALLOWED_HOSTS` are accepted as `Host` (DNS rebinding);
-- the page can't be framed (`X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`);
+- the page can only be framed by itself (the DSI frame page; `X-Frame-Options: SAMEORIGIN`, CSP
+  `frame-ancestors 'self'`), and the frame page `/kiosk` only opens on the Pi itself;
 - text coming from Signal K is never inserted as HTML;
 - socket timeouts and caps on connections, open pages and body size (the Pi itself is never locked out).
 

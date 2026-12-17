@@ -14,7 +14,7 @@ as_user() {
 sudo systemctl disable --now anchorscreen.service 2>/dev/null
 sudo rm -f /etc/systemd/system/anchorscreen.service
 sudo systemctl daemon-reload
-rm -f /dev/shm/anchor_active /dev/shm/anchor_alarm
+rm -f /dev/shm/anchor_active /dev/shm/anchor_alarm /dev/shm/anchor_screen
 rm -rf "$HOME_DIR/.anchorscreen-chromium"   # kiosk Chromium profile
 # remove only the line install.sh added to the backlight script
 if grep -qF "$MARK" "$IDLE" 2>/dev/null; then
