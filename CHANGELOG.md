@@ -7,6 +7,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+### Added
+- Half/half DSI screen: with the anchor down and the instruments on, wind (windscreen's compact page, needs
+  windscreen 1.2.0) and anchor side by side. An alarm takes the full screen until it clears or is silenced.
+  It is a single full-screen window (`/kiosk` frame page), so switching layouts doesn't close or reopen anything.
+- Compact anchor layout for half of the DSI (map, status, distance and the buttons).
+- `AS_WIND_URL`, `AS_SPLIT_SIDE`, and `/dev/shm/anchor_screen` (`AS_FLAG_SCREEN`), kept only while anchorscreen's
+  window is on the DSI: windscreen 1.2 leaves the DSI to it only then (not with `AS_KIOSK=0` or no Chromium).
+
+### Changed
+- Shared flags are renewed every 10 s; a flag older than 60 s is ignored (also if the clock jumped back).
+- The page can be framed by its own origin (the frame page); still not by other sites.
+- Client disconnects no longer print tracebacks to the journal.
+
+### Removed
+- Reopening the window to cover windscreen's during alarms, and the optional `xdotool` raise (no longer needed).
+
+### Fixed
+- Requirements: the Signal K user needs **Admin** permission (Read/Write is refused on the plugin's routes).
+- Requirements: where to set the GPS antenna distance from the bow, and that the plugin applies it on drop only
+  with a true heading in Signal K.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
@@ -49,6 +72,7 @@ First working version, tested against the simulator (not yet on the boat).
 - Signal K and plugin simulator (`tools/sim_signalk.py`) and unit tests.
 - Repository skeleton: English and Portuguese READMEs, MIT license, changelog and pull request template.
 
-[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/modafocabr/anchorscreen/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/modafocabr/anchorscreen/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/modafocabr/anchorscreen/releases/tag/v0.1.0

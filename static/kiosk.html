@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>anchorscreen</title>
+<link rel="icon" href="data:,">
+<style>
+  /* Moldura da telinha DSI, aberta pelo anchorscreen no proprio Pi (Chromium em kiosk).
+     Uma janela so, sempre em tela cheia; o layout muda aqui dentro, sem fechar nada:
+     - ancora sozinha ou alarme: a pagina da ancora na tela toda;
+     - instrumentos ligados: vento (pagina do windscreen, layout compacto) e ancora lado a lado. */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #grid { position: fixed; inset: 0; display: grid; grid-template-columns: 1fr; }
+  iframe { border: 0; width: 100%; height: 100%; display: block; background: #000; min-width: 0; }
+  #wind { display: none; }
+  body.split #grid { grid-template-columns: 1fr 1fr; column-gap: 2px; background: rgba(128, 128, 128, .28); }
+  body.split #wind { display: block; }
+  body.split.anchor-left #anchor { order: 1; }
+  body.split.anchor-left #wind { order: 2; }
+</style>
+</head>
+<body>
+<div id="grid">
+  <iframe id="wind" title="Vento"></iframe>
+  <iframe id="anchor" title="Âncora" src="/"></iframe>
+</div>
+<script>
+(() => {
+  "use strict";
+  const wind = document.getElementById("wind");
+  let lastAt = 0;
+
+  function apply(st) {
+    const screen = st && st.screen;
+    const split = screen === "split" && st.split && /^https?:\/\//.test(st.split.wind_url || "");
+    document.body.classList.toggle("split", !!split);
+    document.body.classList.toggle("anchor-left", !!split && st.split.side === "left");
+    if (split) {
+      if (wind.dataset.url !== st.split.wind_url) {
+        wind.dataset.url = st.split.wind_url;
+        wind.src = st.split.wind_url;
+      }
+    } else if (screen !== "alarm" && wind.dataset.url) {
+      delete wind.dataset.url;  // instrumentos desligados: descarrega o vento
+      wind.src = "about:blank";
+    }
+    // no alarme o vento fica carregado (escondido) pra voltar na hora depois
+  }
+
+  function connect() {
+    const es = new EventSource("/api/stream");
+    es.addEventListener("state", (e) => {
+      lastAt = Date.now();
+      try { apply(JSON.parse(e.data)); } catch (err) {}
+    });
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
+    };
+  }
+  // sem estado do anchorscreen: a ancora na tela toda (ela mesma mostra "sem conexao")
+  setInterval(() => { if (Date.now() - lastAt > 5000) apply(null); }, 1000);
+  connect();
+
+  // conta ao anchorscreen onde a janela esta de verdade: um hotplug da TV pode jogar a janela
+  // para outra tela, e ele reabre no lugar certo
+  const where = () => fetch("/api/where", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Anchorscreen": "1" },
+    body: JSON.stringify({ x: window.screenX, y: window.screenY, ow: window.outerWidth, oh: window.outerHeight,
+                           sw: screen.width, sh: screen.height, dpr: window.devicePixelRatio || 1 }),
+  }).catch(() => {});
+  where();
+  setInterval(where, 2000);
+})();
+</script>
+</body>
+</html>

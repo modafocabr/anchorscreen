@@ -29,6 +29,7 @@ import shutil
 import signal
 import socket
 import struct
+import sys
 import subprocess
 import threading
 import time
@@ -78,6 +79,9 @@ CFG = {
     "state_file": env("AS_STATE", os.path.join(BASE, "anchorscreen-state.json")),
     "flag_active": env("AS_FLAG_ACTIVE", "/dev/shm/anchor_active"),
     "flag_alarm": env("AS_FLAG_ALARM", "/dev/shm/anchor_alarm"),
+    # Janela do anchorscreen aberta na DSI: o windscreen 1.2+ nao abre a dele enquanto este
+    # existir (o vento aparece na meia tela do anchorscreen). Sem kiosk, nao existe.
+    "flag_screen": env("AS_FLAG_SCREEN", "/dev/shm/anchor_screen"),
     "audio_player": env("AS_AUDIO_PLAYER", "aplay"),
     "audio_device": env("AS_AUDIO_DEVICE", ""),  # vazio = dispositivo padrao do ALSA
     "sound_dir": env("AS_SOUND_DIR", os.path.join(BASE, "sounds")),
@@ -102,9 +106,12 @@ CFG = {
     "browser_profile": env("AS_PROFILE", os.path.expanduser("~/.anchorscreen-chromium")),
     "monitor": env("AS_MONITOR", "DSI"),     # nome (ou parte) do monitor no xrandr --listmonitors
     "geometry": env("AS_GEOMETRY", ""),      # x,y,w,h fixo; vazio = acha o monitor pelo xrandr
-    # Tela de vento aberta (/dev/shm/wind_active, do windscreen): a DSI fica com ela e o
-    # anchorscreen so aparece no alarme. Vazio = ignora o windscreen.
+    # Instrumentos ligados (/dev/shm/wind_active, do windscreen): vento e ancora lado a lado
+    # na DSI. Vazio = ignora o windscreen.
     "wind_flag": env("AS_WIND_FLAG", "/dev/shm/wind_active"),
+    # Meio a meio: a pagina do windscreen (layout compacto) embutida numa metade da DSI.
+    "wind_url": env("AS_WIND_URL", "http://localhost:8099/?layout=half"),
+    "split_side": env("AS_SPLIT_SIDE", "right"),  # lado da ancora: right (padrao) ou left
     # Desliga protetor de tela / DPMS do X enquanto fundeado (o apagar fica com o backlight).
     "no_dpms": env("AS_NO_DPMS", True),
     # Backlight acendido no alarme; vazio = o primeiro de /sys/class/backlight. "off" = nao mexe.
@@ -121,7 +128,7 @@ CFG = {
     "http_timeout_s": 30,
 }
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 log = logging.getLogger("anchorscreen")
 mono = time.monotonic  # idades e prazos: imune a acerto do relogio (Pi sem RTC)
@@ -1117,6 +1124,12 @@ def set_flag(path, on):
     with _flag_lock:
         exists = os.path.exists(path)
         if on == exists and _flag_state.get(path) == on:
+            if on:
+                try:
+                    if abs(time.time() - os.stat(path).st_mtime) >= 10:
+                        os.utime(path, None)  # "estou vivo": o outro app ignora flag velho
+                except OSError:
+                    pass
             return
         try:
             if on:
@@ -1152,17 +1165,28 @@ def parse_monitors(out, name):
 
 
 def kiosk_mode(active, alarm, wind):
-    """O que a DSI mostra do anchorscreen. None = nada (fechado).
-    - ancora no fundo e sem tela de vento: tela cheia;
-    - tela de vento aberta: a DSI e dela, o anchorscreen so aparece no alarme;
-    - alarme tocando (nao silenciado): tela cheia por cima de tudo."""
+    """O que a DSI mostra. None = nada do anchorscreen (janela fechada).
+    - ancora no fundo, instrumentos desligados: ancora em tela cheia ("full");
+    - ancora no fundo e instrumentos ligados: meio a meio, vento e ancora ("split");
+    - alarme tocando (nao silenciado): ancora em tela cheia ("alarm").
+    E sempre a mesma janela: muda so o layout da pagina, nada pisca."""
     if not active:
         return None
     if alarm:
         return "alarm"
     if wind:
-        return None
+        return "split"
     return "full"
+
+
+def flag_fresh(path, max_age=60.0):
+    """Arquivo-flag existe e foi renovado ha pouco (o dono dele esta vivo)."""
+    if not path:
+        return False
+    try:
+        return abs(time.time() - os.stat(path).st_mtime) < max_age  # abs: relogio que pulou
+    except OSError:
+        return False
 
 
 def placed_ok(w, g):
@@ -1202,10 +1226,8 @@ class Kiosk:
         self.misplaced_since = None
         self.where_fixes = []
         self.warned = set()
-        self.wind = False
         self.alarm_m = -1e9      # ultima vez que o alarme tocava
-        self.raise_at = None     # reabrir de novo nesta hora (o windscreen abriu por cima)
-        self.last_raise = -1e9
+        self.last_up = -1e9      # ultima vez que a janela estava aberta (ou fechada de proposito)
         self.retry_s = 15.0      # espera entre tentativas de abrir o Chromium (cresce se ele cai)
         self.lock = threading.Lock()
         self.where_lock = threading.Lock()  # /api/where nunca espera xrandr/Chromium
@@ -1302,7 +1324,7 @@ class Kiosk:
         args = [
             exe,
             "--kiosk",
-            "--app=http://localhost:{}/?kiosk=1".format(CFG["http_port"]),
+            "--app=http://localhost:{}/kiosk".format(CFG["http_port"]),
             "--window-position={},{}".format(x, y),
             "--window-size={},{}".format(w, h),
             "--user-data-dir=" + CFG["browser_profile"],
@@ -1361,30 +1383,34 @@ class Kiosk:
         self._wake_x(now)
         self._launch(now)
 
-    def _raise(self, now):
-        """Alarme com a tela do vento aberta: traz a nossa janela para frente, se o xdotool
-        existir (opcional). A pagina do kiosk se chama "anchorscreen kiosk" (document.title)."""
-        if now - self.last_raise < 5 or not shutil.which("xdotool"):
-            return
-        self.last_raise = now
-        self._x(["xdotool", "search", "--name", "^anchorscreen kiosk$", "windowraise", "%@"])
-
     def tick(self):
+        try:
+            self._tick()
+        finally:
+            with self.lock:
+                # "minha janela esta na DSI": so com ela aberta, ou reabrindo ha menos de 30 s
+                # (contados de quando ela esteve aberta pela ultima vez). Sem Chromium (ou com
+                # AS_KIOSK=0) o windscreen continua mostrando o vento sozinho.
+                now = self.clock()
+                if self.mode is None or not self._dead():
+                    self.last_up = now
+                up = self.mode is not None and CFG["kiosk"] and now - self.last_up < 30
+            set_flag(CFG["flag_screen"], up)
+
+    def _tick(self):
         now = self.clock()
         with self.anchor.lock:
             active = self.anchor.anchor is not None
             alarm = self.anchor.sounding is not None
             pending = bool(self.anchor.causes)  # ainda ha causa (silenciada)
-        wind = bool(CFG["wind_flag"]) and os.path.exists(CFG["wind_flag"])
+        wind = flag_fresh(CFG["wind_flag"])
         with self.lock:
             if alarm:
                 self.alarm_m = now
             mode = kiosk_mode(active, alarm, wind)
-            if (mode is None and self.mode == "alarm" and active and not pending
+            if (mode in ("full", "split") and self.mode == "alarm" and not pending
                     and now - self.alarm_m < CFG["alarm_hold_s"]):
-                mode = "alarm"  # sumiu sozinho agora ha pouco: segura, pra nao piscar
-            wind_rose = wind and not self.wind
-            self.wind = wind
+                mode = "alarm"  # sumiu sozinho agora ha pouco: segura, pra tela nao piscar
             if mode == "alarm":
                 self._backlight(now)
             if mode != self.mode:
@@ -1392,15 +1418,15 @@ class Kiosk:
                          self.mode, mode, active, alarm, wind)
                 was = self.mode
                 self.mode = mode
-                self.raise_at = None
                 if mode is None:
                     self._kill()
                     return
+                if was is None:
+                    self.last_up = now  # comeca a contar a tolerancia da janela abrindo
                 self._keep_x(now)
                 self._wake_x(now)
-                # tela cheia -> alarme sem vento: a janela ja esta la, nao pisca
-                if CFG["kiosk"] and (was is None or self._dead() or (mode == "alarm" and wind)):
-                    self._relaunch(now)
+                if was is None and CFG["kiosk"]:
+                    self._relaunch(now)  # full/split/alarm: mesma janela, so o layout muda
                 return
             if mode is None:
                 return
@@ -1418,7 +1444,6 @@ class Kiosk:
                 if now - self.last_launch >= self.retry_s:
                     self._launch(now)  # caiu, ou o X ainda nao estava pronto no boot
                 return
-            relaunched = False
             # TV liga/desliga (hotplug HDMI) muda o layout: a DSI troca de lugar. Reabre.
             if self.geo and not CFG["geometry"] and now - self.last_geo_check >= 3:
                 self.last_geo_check = now
@@ -1426,11 +1451,11 @@ class Kiosk:
                 if g and g != self.geo:  # None = a DSI sumiu um instante no hotplug: espera
                     log.info("kiosk: layout das telas mudou (%s -> %s): reabrindo", self.geo, g)
                     self._relaunch(now)
-                    relaunched = True
+                    return
             # Sem mudar o lugar da DSI, o hotplug pode jogar a janela para a TV: a pagina diz
             # onde esta a cada 2 s. Fora do lugar por 3 s: reabre (no maximo 3 vezes em 10 min).
             self.where_fixes = [t for t in self.where_fixes if now - t < 600]
-            if not relaunched and now - self.last_where_check >= 2 and len(self.where_fixes) < 3:
+            if now - self.last_where_check >= 2 and len(self.where_fixes) < 3:
                 self.last_where_check = now
                 with self.where_lock:
                     w, wt = self.where, self.where_t
@@ -1444,24 +1469,20 @@ class Kiosk:
                             if len(self.where_fixes) >= 3:
                                 log.warning("kiosk: 3 reaberturas em 10 min: pausando essa checagem")
                             self._relaunch(now)
-                            relaunched = True
                     else:
                         self.misplaced_since = None
-            if mode == "alarm" and wind:
-                # O windscreen abriu (vento chegando) ou reabriu (hotplug) a janela dele por cima
-                # da nossa: reabre a nossa depois dele, pra o Silenciar ficar a vista.
-                if wind_rose or relaunched:
-                    self.raise_at = now + 6
-                elif self.raise_at is not None and now >= self.raise_at:
-                    self.raise_at = None
-                    log.info("kiosk: alarme com a tela do vento aberta: trazendo a janela para frente")
-                    self._relaunch(now)
-                else:
-                    self._raise(now)
+
+    def screen(self, alarm=False):
+        """Layout que a pagina do kiosk deve mostrar (vai no estado). Com o alarme tocando ja
+        e tela cheia, sem esperar o proximo ciclo do kiosk."""
+        with self.lock:
+            mode = self.mode
+        return "alarm" if alarm and mode in ("full", "split") else mode
 
     def shutdown(self):
         with self.lock:
             self._kill()
+        set_flag(CFG["flag_screen"], False)
 
 
 # --------------------------------------------------------------------------------------
@@ -1537,8 +1558,16 @@ def num_in(body, key, lo, hi):
 def make_handler(anchor, sound, kiosk=None):
     streams = threading.BoundedSemaphore(CFG["max_streams"])
 
+    wind_origin = "{0.scheme}://{0.netloc}".format(urlparse(CFG["wind_url"]))
+
     def full_state():
-        return anchor.state({"sound": sound.status()})
+        extra = {"sound": sound.status()}
+        if kiosk is not None:
+            with anchor.lock:
+                ringing = anchor.sounding is not None
+            extra["screen"] = kiosk.screen(ringing)
+            extra["split"] = {"wind_url": CFG["wind_url"], "side": CFG["split_side"]}
+        return anchor.state(extra)
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1556,7 +1585,7 @@ def make_handler(anchor, sound, kiosk=None):
                 self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
             self.send_header("Referrer-Policy", "no-referrer")
 
         def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
@@ -1596,8 +1625,22 @@ def make_handler(anchor, sound, kiosk=None):
                 return self._send(200, body, "text/html; charset=utf-8", {
                     "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; "
                                                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                                               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                                               "connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; "
                                                "form-action 'none'"})
+            if u.path == "/kiosk":
+                # moldura da DSI (so no proprio Pi): ancora + vento do windscreen lado a lado
+                if not is_loopback(self.client_address[0]):
+                    return self._send(403, {"error": "local only"})
+                try:
+                    with open(os.path.join(CFG["static"], "kiosk.html"), "rb") as f:
+                        body = f.read()
+                except OSError:
+                    return self._send(500, "kiosk.html nao encontrado", "text/plain; charset=utf-8")
+                return self._send(200, body, "text/html; charset=utf-8", {
+                    "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                                               "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                                               "frame-src 'self' " + wind_origin + "; frame-ancestors 'none'; "
+                                               "base-uri 'none'; form-action 'none'"})
             if u.path == "/api/state":
                 return self._send(200, full_state())
             if u.path == "/api/track":
@@ -1738,6 +1781,14 @@ class Server(ThreadingHTTPServer):
     def __init__(self, *a, **kw):
         self.conns = threading.BoundedSemaphore(CFG["max_conns"])
         super().__init__(*a, **kw)
+
+    def handle_error(self, request, client_address):
+        # navegador que fecha a conexao (aba fechada, celular bloqueado) nao e erro: sem
+        # traceback no journal. O resto vira uma linha de log.
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionError, socket.timeout)):
+            return
+        log.warning("http: erro com %s: %r", client_address[0], e)
 
     def process_request(self, request, client_address):
         # limite de conexoes simultaneas (o proprio Pi fica fora do limite)

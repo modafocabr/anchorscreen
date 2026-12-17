@@ -28,6 +28,10 @@
     /* celular em pe e a meia tela da DSI (400x480) */
     :root { --u: min(calc(100vw / 400), calc(100vh / 700)); }
   }
+  @media (orientation: portrait) and (min-aspect-ratio: 3/4) and (max-height: 600px) {
+    /* meia tela da DSI (400x480, ao lado do vento): mais baixa que um celular */
+    :root { --u: min(calc(100vw / 400), calc(100vh / 480)); }
+  }
   [data-theme="night"] {
     --bg: #000000;
     --panel: #0a0101;
@@ -181,6 +185,16 @@
     /* alarme em pe (meia tela da DSI, celular): mapa menor e sem os quadrinhos, o SILENCIAR cabe */
     body.alarm #app { grid-template-rows: calc(36 * var(--u)) minmax(0, 34fr) minmax(0, 66fr); }
     body.alarm #tiles { display: none; }
+  }
+  @media (orientation: portrait) and (min-aspect-ratio: 3/4) and (max-height: 600px) {
+    /* meia DSI: mapa, estado, distancia e os botoes. Quadrinhos e "Testar som" ficam na
+       tela cheia e no celular. */
+    #app { grid-template-rows: calc(36 * var(--u)) minmax(0, 1fr) auto; }
+    body.alarm #app { grid-template-rows: calc(36 * var(--u)) minmax(0, 1fr) auto; }
+    #side { overflow: visible; }
+    #tiles, #foot { display: none; }
+    #dist { font-size: calc(36 * var(--u)); }
+    #stText { min-height: 0; }
   }
   #phoneBtn { width: auto; padding: 0 calc(7 * var(--u)); font-size: calc(10.5 * var(--u)); letter-spacing: .08em; text-decoration: line-through; }
   #phoneBtn.on { color: var(--ok); border-color: var(--ok); text-decoration: none; }
@@ -652,19 +666,6 @@
     connect();
   }
 
-  // kiosk da DSI: conta ao anchorscreen onde a janela esta de verdade (hotplug da TV pode
-  // jogar a janela para outra tela; ele reabre no lugar certo). So aceito vindo do proprio Pi.
-  if (onPi && new URLSearchParams(location.search).get("kiosk") === "1") {
-    document.title = "anchorscreen kiosk";  // nome da janela: o anchorscreen a traz para frente no alarme
-    const where = () => fetch("/api/where", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Anchorscreen": "1" },
-      body: JSON.stringify({ x: window.screenX, y: window.screenY, ow: window.outerWidth, oh: window.outerHeight,
-                             sw: screen.width, sh: screen.height, dpr: window.devicePixelRatio || 1 }),
-    }).catch(() => {});
-    where();
-    setInterval(where, 2000);
-  }
 })();
 </script>
 </body>

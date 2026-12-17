@@ -10,9 +10,9 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
 **[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
 instala e roda sozinho.
 
-> **Situação: 0.2.0, em desenvolvimento.** O serviço, a página, o som, as vigias, o instalador e o kiosk na
-> telinha DSI foram testados com o simulador, mas ainda não no barco. Falta: a tela meio a meio com o windscreen
-> (planejada). Ver o [changelog](CHANGELOG.md).
+> **Situação: 0.3.0, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
+> meio a meio com o windscreen foi testada com os simuladores e ainda vai ser conferida no barco. Ver o
+> [changelog](CHANGELOG.md).
 
 ![Fundeado](docs/img/screen-day.png)
 
@@ -91,20 +91,30 @@ O que o plugin faz, pelo código dele ([`src/index.ts`](https://github.com/sbend
 
 ## Requisitos (lado do Signal K)
 
-1. **signalk-anchoralarm-plugin** instalado e ligado (admin do Signal K → Appstore). Informe as medidas do barco e a
-   posição da antena do GPS em Server → Settings, e revise as configurações do plugin: State, Warning Percentage e
-   a notificação dela, Fudge Factor, No position alarm, Incomplete Anchor Alarm Time.
-2. **Um usuário do Signal K com permissão de leitura e escrita** para o anchorscreen, porque os comandos do plugin
-   gravam. Com a segurança ligada:
+1. **signalk-anchoralarm-plugin** instalado e ligado (admin do Signal K → Appstore). Revise as configurações do
+   plugin: State, Warning Percentage e a notificação dela, Fudge Factor, No position alarm, Incomplete Anchor Alarm
+   Time, e "The height of the bow from the water" (altura do rolete de proa, usada no comprimento da amarra).
+   - **Posição da antena do GPS:** admin do Signal K, **Server → Settings → Vessel Base Data → GPS Distance From
+     Bow**, em metros da antena até o rolete de proa (vira `sensors.gps.fromBow`). Ao soltar a âncora, o plugin
+     leva a posição do barco para a frente por essa distância, na direção de `navigation.headingTrue`, e a marca
+     da âncora fica na proa; e soma a mesma distância ao raio calculado pela amarra. Sem proa verdadeira no
+     Signal K, o deslocamento não é aplicado ao soltar
+     ([`computeBowLocation`](https://github.com/sbender9/signalk-anchoralarm-plugin/blob/master/src/index.ts);
+     o campo está em [`VesselConfiguration.js`](https://github.com/SignalK/signalk-server/blob/v2.6.2/packages/server-admin-ui/src/views/ServerConfig/VesselConfiguration.js)).
+2. **Um usuário do Signal K com permissão Admin** para o anchorscreen. O Signal K só deixa um admin usar as rotas
+   REST de um plugin (`/plugins/anchoralarm/...`), a não ser que o plugin declare uma permissão menor para elas, e
+   o signalk-anchoralarm-plugin 2.0.1 não declara ([`tokensecurity.ts`](https://github.com/SignalK/signalk-server/blob/master/src/tokensecurity.ts),
+   `pluginAuthenticationMiddleware`; com Read/Write a página mostra "o token precisa de permissão de escrita"). Com
+   a segurança ligada:
    1. Admin do Signal K, **Security → Users → Add**: User ID `anchorscreen`, qualquer senha, Permissions
-      **Read/Write**.
+      **Admin**.
    2. No Pi:
       ```bash
       "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u anchorscreen -e 10y -s ~/.signalk/security.json > ~/anchorscreen/sk-token
       chmod 600 ~/anchorscreen/sk-token
       ```
-   Qual permissão o servidor exige de verdade nas rotas REST do plugin ainda vai ser conferido no nosso Pi; se um
-   comando falhar, a página mostra a resposta do servidor.
+   O token fica só no Pi, legível só pelo seu usuário. Se um comando falhar, a página mostra a resposta do
+   servidor.
 
 ## Instalando no Pi
 
@@ -131,19 +141,24 @@ protetor de tela/DPMS do X (`AS_NO_DPMS`; fica desligado até o X reiniciar, com
 (vermelho de noite). No nosso barco o touch da DSI não funciona: a página é usada com o mouse, e silenciar também
 funciona pelo celular.
 
-| Âncora no fundo | Tela de vento aberta (`/dev/shm/wind_active`) | Alarme tocando | Na DSI |
-|---|---|---|---|
-| não | – | – | nada do anchorscreen |
-| sim | não | não | anchorscreen, tela cheia |
-| sim | sim | não | windscreen, como hoje |
-| sim | tanto faz | sim | **anchorscreen, tela cheia, por cima**, até o alarme acabar ou ser silenciado |
+![Vento e âncora lado a lado](docs/img/split-night.png)
 
-"Alarme tocando" é qualquer coisa que o Pi esteja tocando: fora do raio, raio de aviso e falhas. Silenciar devolve a
-DSI para o windscreen na hora; um alarme que acaba sozinho segura a janela mais `AS_ALARM_HOLD_S` (15 s), para um
-barco bem no limite do raio não fazer a tela piscar. Se o windscreen abrir ou reabrir a janela dele durante um
-alarme (vento chegando, TV ligando), o anchorscreen reabre a sua depois, para o **Silenciar** ficar à vista; com o
-`xdotool` instalado (opcional) ele também traz a janela para frente a cada 5 s. Qual janela fica por cima quem
-decide é o gerenciador de janelas do desktop: a conferir no barco.
+| Âncora no fundo | Instrumentos ligados (`/dev/shm/wind_active`) | Alarme tocando | Na DSI |
+|---|---|---|---|
+| não | – | – | nada do anchorscreen (windscreen como sempre) |
+| sim | não | não | âncora, tela cheia |
+| sim | sim | não | **vento e âncora lado a lado**, compactos |
+| sim | tanto faz | sim | **âncora, tela cheia**, até o alarme acabar ou ser silenciado |
+
+É sempre uma janela só, em tela cheia (`/kiosk`): uma página-moldura que mostra a página da âncora sozinha ou ao
+lado da página do windscreen no layout compacto (`AS_WIND_URL`, padrão `http://localhost:8099/?layout=half`; âncora
+à direita, `AS_SPLIT_SIDE`). Trocar de layout não fecha nem reabre nada. **O lado a lado precisa do windscreen 1.2.0
+ou mais novo**, que deixa a DSI com o anchorscreen enquanto existir `/dev/shm/anchor_active`; um windscreen antigo
+abre a janela dele por cima.
+
+"Alarme tocando" é qualquer coisa que o Pi esteja tocando: fora do raio, raio de aviso e falhas. Silenciar volta para
+o lado a lado na hora; um alarme que acaba sozinho segura a tela cheia mais `AS_ALARM_HOLD_S` (15 s), para um barco
+bem no limite do raio não fazer a tela piscar.
 
 No alarme ele também acende o backlight da DSI (`/sys/class/backlight`, `AS_BACKLIGHT`). Quando a TV liga ou
 desliga, a DSI muda de lugar no desktop; o anchorscreen percebe (pelo layout e por onde a página diz que a janela
@@ -153,9 +168,10 @@ Se você usa o [`screen-idle.sh`](https://github.com/modafocabr/windscreen/blob/
 windscreen (apaga o backlight depois de 1 min sem mexer), o instalador acrescenta uma linha para ele não apagar
 enquanto existir `/dev/shm/anchor_active` (backup em `screen-idle.sh.bak-anchorscreen`; o desinstalador tira a linha).
 
-Planejado: windscreen e anchorscreen lado a lado (meio a meio) com os instrumentos ligados e a âncora no fundo.
-Precisa de mudança no windscreen, e uma janela que não é tela cheia se comporta diferente no gerenciador de
-janelas do desktop, então vai ser feito e conferido no barco.
+Os dois apps só dividem arquivos-sinal em `/dev/shm`: `anchor_screen` (a janela do anchorscreen está na DSI,
+renovado a cada 10 s) e `wind_active` (instrumentos ligados, renovado a cada segundo). Sinal com mais de 60 s é
+ignorado, então um app que morreu sem limpar nunca esconde o outro; com `AS_KIOSK=0`, ou se o Chromium não abrir,
+não existe `anchor_screen` e o windscreen continua mostrando o vento como antes.
 
 ## Testando sem barco
 
@@ -180,7 +196,7 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | Variável | Padrão | |
 |---|---|---|
 | `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | servidor Signal K |
-| `AS_SK_TOKEN_FILE` | `~/anchorscreen/sk-token` | arquivo com o token do Signal K (usuário de leitura e escrita) |
+| `AS_SK_TOKEN_FILE` | `~/anchorscreen/sk-token` | arquivo com o token do Signal K (usuário admin, ver Requisitos) |
 | `AS_SK_TOKEN` | *(vazio)* | o próprio token; vale mais que o arquivo |
 | `AS_HTTP_BIND` / `AS_HTTP_PORT` | `0.0.0.0` / `8100` | página e API |
 | `AS_ALLOWED_NETS` | loopback, redes privadas, Tailscale | redes de cliente aceitas (ver Segurança) |
@@ -196,14 +212,17 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_POS_STALE_S` | `30` | segundos sem posição do GPS antes de alarmar |
 | `AS_PLUGIN_STALE_S` | `90` | segundos sem o plugin publicar antes de alarmar |
 | `AS_STATE` | `~/anchorscreen/anchorscreen-state.json` | âncora, raio e trilha lembrados |
-| `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | arquivos-sinal da tela dividida e do script da luz de fundo |
+| `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | âncora no fundo / alarme tocando, para o script da luz de fundo e scripts seus |
+| `AS_FLAG_SCREEN` | `/dev/shm/anchor_screen` | existe enquanto a janela do anchorscreen está na DSI; aí o windscreen 1.2+ não abre a dele |
 | `AS_KIOSK` | `1` | abre a página sozinho na DSI; `0` = não abre (o X continua sendo acordado no alarme) |
 | `AS_MONITOR` | `DSI` | nome do monitor (ou parte dele) no `xrandr --listmonitors` |
 | `AS_GEOMETRY` | *(vazio)* | `x,y,w,h` fixo em vez de procurar o monitor |
-| `AS_WIND_FLAG` | `/dev/shm/wind_active` | arquivo do windscreen: enquanto existir, a DSI fica com o windscreen (menos no alarme); vazio = ignora |
+| `AS_WIND_FLAG` | `/dev/shm/wind_active` | arquivo do windscreen: enquanto estiver renovado, a DSI mostra vento e âncora lado a lado; vazio = ignora |
+| `AS_WIND_URL` | `http://localhost:8099/?layout=half` | página compacta do windscreen mostrada na metade esquerda |
+| `AS_SPLIT_SIDE` | `right` | lado da âncora no meio a meio (`right` ou `left`) |
 | `AS_NO_DPMS` | `1` | desliga protetor de tela/DPMS do X com a âncora no fundo (quem apaga é o backlight) |
 | `AS_BACKLIGHT` | *(o primeiro de `/sys/class/backlight`)* | backlight aceso no alarme; `off` = não mexe |
-| `AS_ALARM_HOLD_S` | `15` | segundos que a janela do alarme fica depois de ele acabar sozinho (com o windscreen aberto) |
+| `AS_ALARM_HOLD_S` | `15` | segundos que o alarme fica em tela cheia depois de acabar sozinho (instrumentos ligados) |
 | `AS_DISPLAY` / `AS_XAUTHORITY` / `AS_PROFILE` | `:0` / `~/.Xauthority` / `~/.anchorscreen-chromium` | display do X e o perfil próprio do Chromium do kiosk |
 
 ## API
@@ -219,6 +238,7 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | `POST /api/raise` | `{"confirm": true}` |
 | `POST /api/silence` | silencia o que está tocando (ver Recursos) |
 | `POST /api/sound-test` | toca a sirene por 5 s no Pi |
+| `GET /kiosk` | a página-moldura da DSI (só do próprio Pi) |
 | `POST /api/where` | a janela do kiosk informa onde está (só do próprio Pi) |
 
 Os `POST` precisam do cabeçalho `X-Anchorscreen: 1` (ver Segurança). `?theme=day|night` força o tema.
@@ -237,7 +257,8 @@ Dentro disso, o anchorscreen protege os comandos contra outros sites abertos num
 - os comandos exigem um cabeçalho próprio, o que faz o navegador, vindo de outro site, mandar um preflight de CORS
   que o anchorscreen recusa, e `Origin` de outro site é recusado;
 - só endereços IP, `localhost` e os nomes de `AS_ALLOWED_HOSTS` são aceitos como `Host` (DNS rebinding);
-- a página não pode ser embutida (`X-Frame-Options: DENY`, CSP `frame-ancestors 'none'`);
+- a página só pode ser embutida por ela mesma (a moldura da DSI; `X-Frame-Options: SAMEORIGIN`, CSP
+  `frame-ancestors 'self'`), e a moldura `/kiosk` só abre no próprio Pi;
 - texto vindo do Signal K nunca entra como HTML;
 - tempo limite nos sockets e teto de conexões, páginas abertas e tamanho do corpo (o próprio Pi nunca fica de fora).
 
