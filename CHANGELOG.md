@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
+### Added
+- Minimum DSI brightness while the wind or anchor screen is open: `install.sh` adds a line to windscreen's
+  `screen-idle.sh` so the backlight is at least `AS_SCREEN_MIN_PCT` (25 %) while `/dev/shm/wind_active` or
+  `/dev/shm/anchor_screen` exists. At night the sun-based brightness went down to 8 %, hard to read at anchor.
+  Without those screens nothing changes. Running `install.sh` again updates the value; the uninstaller removes it.
+
 ## [0.3.1] - 2026-12-18
 
 ### Fixed
@@ -78,7 +86,8 @@ First working version, tested against the simulator (not yet on the boat).
 - Signal K and plugin simulator (`tools/sim_signalk.py`) and unit tests.
 - Repository skeleton: English and Portuguese READMEs, MIT license, changelog and pull request template.
 
-[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/modafocabr/anchorscreen/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/modafocabr/anchorscreen/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/modafocabr/anchorscreen/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/modafocabr/anchorscreen/compare/v0.1.0...v0.2.0

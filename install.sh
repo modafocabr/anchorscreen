@@ -96,44 +96,36 @@ sudo systemctl restart anchorscreen.service
 echo "service anchorscreen running"
 
 # optional: custom backlight idle script (windscreen's tools/screen-idle.sh): keep the DSI on
-# while the anchor is down
+# while the anchor is down, and a minimum brightness while wind or anchor is on the DSI
+MIN_PCT="${AS_SCREEN_MIN_PCT:-$(sed -n 's/^[[:space:]]*AS_SCREEN_MIN_PCT=//p' "$DEST/anchorscreen.env" 2>/dev/null | tail -1)}"
+MIN_PCT=$(printf '%s' "$MIN_PCT" | tr -d '\r"'"'"' ')
+MIN_PCT="${MIN_PCT:-25}"
+case "$MIN_PCT" in *[!0-9]*) echo "WARNING: AS_SCREEN_MIN_PCT must be 0-100 - using 25"; MIN_PCT=25 ;; esac
+[ "$MIN_PCT" -gt 100 ] && { echo "WARNING: AS_SCREEN_MIN_PCT above 100 - using 100"; MIN_PCT=100; }
 if [ -f "$IDLE" ]; then
-  if grep -qF "$MARK" "$IDLE"; then
-    echo "$IDLE already patched"
-  else
-    as_user cp "$IDLE" "$IDLE.bak-anchorscreen"
-    if as_user python3 - "$IDLE" "$MARK" <<'EOF'
-import sys
-path, mark = sys.argv[1], sys.argv[2]
-lines = open(path).read().split("\n")
-out, done = [], False
-for l in lines:
-    out.append(l)
-    if not done and "idle=$(xprintidle" in l:
-        indent = l[: len(l) - len(l.lstrip())]
-        out.append(indent + "[ -f /dev/shm/anchor_active ] && idle=0   " + mark)
-        done = True
-if not done:
-    sys.exit("xprintidle line not found in " + path + ", nothing changed")
-open(path, "w").write("\n".join(out))
-print("patched " + path + " (backup: " + path + ".bak-anchorscreen)")
-EOF
-    then
-      if bash -n "$IDLE"; then
-        # only the running script (started as "bash $IDLE" by the autostart), not an editor
-        pkill -u "$RUN_USER" -f "bash $IDLE" || true
-        sleep 1
-        as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
-        echo "$IDLE restarted"
-      else
-        as_user cp "$IDLE.bak-anchorscreen" "$IDLE"
-        echo "WARNING: $IDLE had a syntax error after the change - restored the backup"
-      fi
+  TMP_IDLE="$IDLE.tmp-anchorscreen"
+  as_user cp -p "$IDLE" "$TMP_IDLE"
+  if RESULT=$(as_user python3 "$SRC/tools/patch_idle.py" "$TMP_IDLE" "$MIN_PCT"); then
+    if [ "$RESULT" = unchanged ]; then
+      echo "$IDLE already patched"
+    elif bash -n "$TMP_IDLE"; then
+      [ -f "$IDLE.bak-anchorscreen" ] || as_user cp -p "$IDLE" "$IDLE.bak-anchorscreen"
+      as_user sh -c 'cat "$1" > "$2"' sh "$TMP_IDLE" "$IDLE"
+      echo "patched $IDLE (backup: $IDLE.bak-anchorscreen)"
+      # only the running script (started as "bash $IDLE" by the autostart), not an editor
+      pkill -u "$RUN_USER" -f "bash $IDLE" || true
+      # the old copy's children (sleep, curl) keep its flock for a few seconds: wait, or the new copy exits at once
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do as_user flock -n /tmp/screen-idle.lock true 2>/dev/null && break; sleep 0.5; done
+      as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
+      echo "$IDLE restarted"
     else
-      echo "WARNING: could not patch $IDLE - add this line after the xprintidle line yourself:"
-      echo "         [ -f /dev/shm/anchor_active ] && idle=0   $MARK"
+      echo "WARNING: $IDLE would have a syntax error after the change - left as it was"
     fi
+  else
+    echo "WARNING: could not patch $IDLE - add this line after the xprintidle line yourself:"
+    echo "         [ -f /dev/shm/anchor_active ] && idle=0   $MARK"
   fi
+  rm -f "$TMP_IDLE"
 else
   echo "no $IDLE found - skipped (only needed if you use a custom backlight idle script)"
 fi
