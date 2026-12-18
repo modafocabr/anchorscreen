@@ -10,7 +10,7 @@ Built aboard S/V *Sailing Utopia* (Skysail 39). Sister project of
 **[windscreen](https://github.com/modafocabr/windscreen)**, the wind display. The two are independent: each one
 installs and runs on its own.
 
-> **Status: 0.5.1, under development.** Installed and working on our Pi (commands, kiosk on the DSI). The
+> **Status: 0.5.2, under development.** Installed and working on our Pi (commands, kiosk on the DSI). The
 > half/half screen with windscreen is tested against the simulators and still to be confirmed on the boat. See
 > the [changelog](CHANGELOG.md).
 
@@ -111,7 +111,7 @@ What the plugin does, from its source ([`src/index.ts`](https://github.com/sbend
    1. Signal K admin, **Security → Users → Add**: User ID `anchorscreen`, any password, Permissions **Admin**.
    2. On the Pi:
       ```bash
-      "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u anchorscreen -e 10y -s ~/.signalk/security.json > ~/anchorscreen/sk-token
+      (umask 077; "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u anchorscreen -e 10y -s ~/.signalk/security.json > ~/anchorscreen/sk-token)
       chmod 600 ~/anchorscreen/sk-token
       ```
    The token stays on the Pi only, readable only by its user. If a command fails, the page shows the server's
@@ -287,7 +287,8 @@ Steps (example domain `example.com`, Tailscale address `100.x.y.z`; back up the 
    [Service]
    EnvironmentFile=/etc/caddy/.env
    ```
-5. **`/etc/caddy/Caddyfile`** (replace the whole file):
+5. **`/etc/caddy/Caddyfile`** (the first time, replace the whole file; if you already have one, add the two site
+   blocks and keep the rest, or you lose the other sites):
    ```
    (cf) {
    	tls {
@@ -319,9 +320,12 @@ Steps (example domain `example.com`, Tailscale address `100.x.y.z`; back up the 
    `AS_ALLOWED_HOSTS=openplotter,openplotter.local,anchor.example.com`, then
    `sudo systemctl restart anchorscreen` (the anchor state is kept). Without it the page answers 421.
 
-With Tailscale on, open `https://anchor.example.com/` on the phone. The old addresses keep working. windscreen has
-no network or `Host` check of its own (read-only data): behind Caddy it is reachable by whoever reaches Caddy,
-which with these records means your Tailscale network.
+With Tailscale on, open `https://anchor.example.com/` on the phone. The old addresses keep working. windscreen
+1.3.0+ has the same checks: put its domain in `WS_ALLOWED_HOSTS` in `~/windscreen/windscreen.env` and restart it.
+
+The DNS records only send Tailscale devices to the Pi, but Caddy and the app ports also answer on the boat network.
+To allow only the Pi itself and Tailscale, set `AS_ALLOWED_NETS=127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48` (and the same in
+`WS_ALLOWED_NETS`). Keep the loopback: the DSI kiosk and the apps reading each other come from it.
 
 ## API
 

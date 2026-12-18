@@ -60,6 +60,7 @@ fi
 chown -R "$RUN_USER": "$DEST" 2>/dev/null || true
 chmod +x "$DEST/anchorscreen.py"
 [ -f "$DEST/sk-token" ] && chmod 600 "$DEST/sk-token"
+chmod 600 "$DEST/anchorscreen.env"   # may hold AS_SK_TOKEN
 echo "files in $DEST"
 
 # port already taken by something else?
@@ -115,7 +116,9 @@ if [ -f "$IDLE" ]; then
       # only the running script (started as "bash $IDLE" by the autostart), not an editor
       pkill -u "$RUN_USER" -f "bash $IDLE" || true
       # the old copy's children (sleep, curl) keep its flock for a few seconds: wait, or the new copy exits at once
-      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do as_user flock -n /tmp/screen-idle.lock true 2>/dev/null && break; sleep 0.5; done
+      freed=0
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do as_user flock -n /tmp/screen-idle.lock true 2>/dev/null && { freed=1; break; }; sleep 0.5; done
+      [ "$freed" = 1 ] || echo "WARNING: the old $IDLE is still running (started by another user?) - the change takes effect after a reboot"
       as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
       echo "$IDLE restarted"
     else

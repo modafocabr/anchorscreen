@@ -7,6 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-18
+
+### Security
+- `install.sh` makes `anchorscreen.env` readable only by its user (it may hold `AS_SK_TOKEN`).
+- README: the Signal K token file is created with `umask 077`, so it is never readable by others, not even for a
+  moment before `chmod 600`.
+
+### Fixed
+- README (own domain guide): adding the sites to an existing Caddyfile instead of replacing it; windscreen 1.3.0+
+  needs its domain in `WS_ALLOWED_HOSTS` (the guide said it had no checks); how to allow only the Pi and Tailscale,
+  since Caddy and the app ports also answer on the boat network.
+- `install.sh` / `uninstall.sh` warn when the old backlight script could not be stopped (started by another user),
+  instead of saying it was restarted.
+
 ## [0.5.1] - 2026-12-18
 
 ### Fixed
@@ -101,7 +115,8 @@ First working version, tested against the simulator (not yet on the boat).
 - Signal K and plugin simulator (`tools/sim_signalk.py`) and unit tests.
 - Repository skeleton: English and Portuguese READMEs, MIT license, changelog and pull request template.
 
-[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/modafocabr/anchorscreen/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/modafocabr/anchorscreen/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/modafocabr/anchorscreen/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/modafocabr/anchorscreen/compare/v0.3.1...v0.4.0
