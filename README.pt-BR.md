@@ -10,7 +10,7 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
 **[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
 instala e roda sozinho.
 
-> **Situação: 0.5.1, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
+> **Situação: 0.5.2, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
 > meio a meio com o windscreen foi testada com os simuladores e ainda vai ser conferida no barco. Ver o
 > [changelog](CHANGELOG.md).
 
@@ -110,7 +110,7 @@ O que o plugin faz, pelo código dele ([`src/index.ts`](https://github.com/sbend
       **Admin**.
    2. No Pi:
       ```bash
-      "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u anchorscreen -e 10y -s ~/.signalk/security.json > ~/anchorscreen/sk-token
+      (umask 077; "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u anchorscreen -e 10y -s ~/.signalk/security.json > ~/anchorscreen/sk-token)
       chmod 600 ~/anchorscreen/sk-token
       ```
    O token fica só no Pi, legível só pelo seu usuário. Se um comando falhar, a página mostra a resposta do
@@ -287,7 +287,8 @@ Passos (domínio de exemplo `exemplo.com.br`, endereço do Tailscale `100.x.y.z`
    [Service]
    EnvironmentFile=/etc/caddy/.env
    ```
-5. **`/etc/caddy/Caddyfile`** (troque o arquivo inteiro):
+5. **`/etc/caddy/Caddyfile`** (na primeira vez, troque o arquivo inteiro; se já tiver um, acrescente os dois blocos
+   de site e mantenha o resto, senão os outros sites somem):
    ```
    (cf) {
    	tls {
@@ -320,8 +321,12 @@ Passos (domínio de exemplo `exemplo.com.br`, endereço do Tailscale `100.x.y.z`
    `sudo systemctl restart anchorscreen` (o estado da âncora é mantido). Sem isso a página responde 421.
 
 Com o Tailscale ligado, abra `https://ancora.exemplo.com.br/` no celular. Os endereços antigos continuam valendo.
-O windscreen não tem checagem própria de rede nem de `Host` (só dados de leitura): atrás do Caddy, quem alcança o
-Caddy alcança ele, o que com esses registros quer dizer a sua rede do Tailscale.
+O windscreen 1.3.0+ tem as mesmas checagens: ponha o domínio dele no `WS_ALLOWED_HOSTS` do
+`~/windscreen/windscreen.env` e reinicie.
+
+Os registros de DNS só levam aparelhos do Tailscale ao Pi, mas o Caddy e as portas dos apps também respondem na rede
+do barco. Para aceitar só o próprio Pi e o Tailscale, use `AS_ALLOWED_NETS=127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48` (e o
+mesmo no `WS_ALLOWED_NETS`). Mantenha o loopback: o kiosk da DSI e os apps lendo uns aos outros vêm dele.
 
 ## API
 

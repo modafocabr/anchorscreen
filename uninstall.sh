@@ -22,7 +22,9 @@ if grep -qF -e "$MARK" -e "$MARK_BRIGHT" "$IDLE" 2>/dev/null; then
   as_user sed -i -e "\\|$MARK|d" -e "\\|$MARK_BRIGHT|d" "$IDLE"
   pkill -u "$RUN_USER" -f "bash $IDLE"
   # the old copy's children (sleep, curl) keep its flock for a few seconds: wait, or the new copy exits at once
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do as_user flock -n /tmp/screen-idle.lock true 2>/dev/null && break; sleep 0.5; done
+  freed=0
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do as_user flock -n /tmp/screen-idle.lock true 2>/dev/null && { freed=1; break; }; sleep 0.5; done
+  [ "$freed" = 1 ] || echo "WARNING: the old $IDLE is still running (started by another user?) - the change takes effect after a reboot"
   as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
 fi
 echo "removed (settings, token and state kept in $DEST)"
