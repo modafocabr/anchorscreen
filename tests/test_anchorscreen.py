@@ -107,6 +107,22 @@ class TestHttpHelpers(unittest.TestCase):
         for ip in ("8.8.8.8", "10.1.2.3", "2001:db8::1", "garbage"):
             self.assertFalse(A.client_allowed(ip), ip)
 
+    def test_forwarded_client(self):
+        f = A.forwarded_client
+        # no proxy: the socket address
+        self.assertEqual(f("192.168.1.50", None), "192.168.1.50")
+        self.assertEqual(f("127.0.0.1", ""), "127.0.0.1")
+        # only a process on the Pi (loopback) may say who the client is
+        self.assertEqual(f("192.168.1.50", "100.112.32.7"), "192.168.1.50")
+        self.assertEqual(f("127.0.0.1", "100.112.32.7"), "100.112.32.7")
+        self.assertEqual(f("::1", "100.112.32.7"), "100.112.32.7")
+        # the last entry is the one the proxy saw; earlier ones come from the client
+        self.assertEqual(f("127.0.0.1", "127.0.0.1, 8.8.8.8"), "8.8.8.8")
+        self.assertEqual(f("127.0.0.1", "100.112.32.7:51234"), "100.112.32.7")
+        self.assertEqual(f("127.0.0.1", "[fd7a:115c:a1e0::1]:443"), "fd7a:115c:a1e0::1")
+        self.assertEqual(f("127.0.0.1", "garbage"), "")
+        self.assertFalse(A.client_allowed(f("127.0.0.1", "garbage")))
+
     def test_num_in(self):
         self.assertIsNone(A.num_in({}, "radius", 5, 1000))
         self.assertEqual(A.num_in({"radius": 30}, "radius", 5, 1000), 30.0)
@@ -687,3 +703,96 @@ class TestKiosk(Base):
         self.step(n=12)
         self.assertEqual(self.launched, [])
         self.assertIn(["xset", "dpms", "force", "on"], self.calls)
+
+
+class TestBehindProxy(unittest.TestCase):
+    """The page behind a reverse proxy on the Pi (Caddy with the domain): every connection comes
+    from 127.0.0.1, so the client is the X-Forwarded-For and only the kiosk counts as local."""
+
+    @classmethod
+    def setUpClass(cls):
+        import http.client
+        import threading
+        cls.http = http.client
+        cls.tmp = tempfile.mkdtemp()
+        cls.saved = {k: A.CFG[k] for k in ("state_file", "allowed_nets", "allowed_hosts")}
+        A.CFG["state_file"] = os.path.join(cls.tmp, "state.json")
+        A.CFG["allowed_nets"] = "127.0.0.0/8,::1/128,192.168.0.0/16,100.64.0.0/10"
+        A.CFG["allowed_hosts"] = "anchor.example.org"
+        anchor = A.Anchor()
+
+        class Kiosk:
+            where = []
+
+            def screen(self, ringing):
+                return "full"
+
+            def report_where(self, w):
+                self.where.append(w)
+
+        cls.kiosk = Kiosk()
+        cls.srv = A.Server(("127.0.0.1", 0), A.make_handler(anchor, A.Sound(), cls.kiosk))
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        A.CFG.update(cls.saved)
+        import shutil
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def req(self, method, path, xff=None, body=None, host="anchor.example.org", extra=()):
+        c = self.http.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        c.putheader("Host", host)
+        if xff is not None:
+            c.putheader("X-Forwarded-For", xff)
+        for k, v in extra:
+            c.putheader(k, v)
+        if body is not None:
+            c.putheader("X-Anchorscreen", "1")
+            c.putheader("Content-Type", "application/json")
+            c.putheader("Content-Length", str(len(body)))
+        c.endheaders(body.encode() if body is not None else None)
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
+    def test_kiosk_page_only_for_the_pi_itself(self):
+        self.assertEqual(self.req("GET", "/kiosk"), 200)
+        self.assertEqual(self.req("GET", "/kiosk", xff="100.112.32.7"), 403)
+
+    def test_client_network_checked_on_the_forwarded_address(self):
+        self.assertEqual(self.req("GET", "/", xff="100.112.32.7"), 200)
+        self.assertEqual(self.req("GET", "/", xff="8.8.8.8"), 403)
+        self.assertEqual(self.req("GET", "/", xff="100.112.32.7, 8.8.8.8"), 403)
+        self.assertEqual(self.req("GET", "/", xff="garbage"), 403)
+
+    def test_any_proxy_header_means_not_the_kiosk(self):
+        for h in (("Forwarded", "for=100.112.32.7"), ("X-Real-IP", "100.112.32.7"), ("X-Forwarded-For", "")):
+            self.assertEqual(self.req("GET", "/kiosk", extra=[h]), 403, h)
+
+    def test_two_forwarded_headers_use_the_last_entry(self):
+        extra = [("X-Forwarded-For", "100.112.32.7")]
+        self.assertEqual(self.req("GET", "/", xff="100.112.32.9", extra=extra), 200)
+        extra = [("X-Forwarded-For", "8.8.8.8")]
+        self.assertEqual(self.req("GET", "/", xff="100.112.32.9", extra=extra), 403)
+
+    def test_unknown_host_still_refused(self):
+        self.assertEqual(self.req("GET", "/", xff="100.112.32.7", host="evil.com"), 421)
+
+    def test_where_only_from_the_kiosk(self):
+        w = '{"x":0,"y":0,"ow":800,"oh":480,"sw":800,"sh":480,"dpr":1}'
+        n = len(self.kiosk.where)
+        self.assertEqual(self.req("POST", "/api/where", xff="100.112.32.7", body=w), 403)
+        self.assertEqual(len(self.kiosk.where), n)
+        self.assertEqual(self.req("POST", "/api/where", body=w), 200)
+        self.assertEqual(len(self.kiosk.where), n + 1)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

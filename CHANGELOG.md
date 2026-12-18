@@ -7,6 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+### Added
+- Works behind a reverse proxy on the Pi (for example Caddy serving your own domain with HTTPS): the client
+  address comes from `X-Forwarded-For`, trusted only on loopback connections and only its last entry, so
+  `AS_ALLOWED_NETS` still applies; a request with a proxy header is never treated as the kiosk (`/kiosk`,
+  `POST /api/where`, the open pages cap).
+- README: "Your own domain with HTTPS" (Cloudflare DNS, DNS-01, Pi-hole v6 web port, Caddy).
+
 ## [0.4.0] - 2026-12-18
 
 ### Added
@@ -86,7 +95,8 @@ First working version, tested against the simulator (not yet on the boat).
 - Signal K and plugin simulator (`tools/sim_signalk.py`) and unit tests.
 - Repository skeleton: English and Portuguese READMEs, MIT license, changelog and pull request template.
 
-[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/modafocabr/anchorscreen/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/modafocabr/anchorscreen/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/modafocabr/anchorscreen/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/modafocabr/anchorscreen/compare/v0.2.0...v0.3.0
