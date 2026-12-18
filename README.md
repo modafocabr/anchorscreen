@@ -10,7 +10,7 @@ Built aboard S/V *Sailing Utopia* (Skysail 39). Sister project of
 **[windscreen](https://github.com/modafocabr/windscreen)**, the wind display. The two are independent: each one
 installs and runs on its own.
 
-> **Status: 0.3.1, under development.** Installed and working on our Pi (commands, kiosk on the DSI). The
+> **Status: 0.4.0, under development.** Installed and working on our Pi (commands, kiosk on the DSI). The
 > half/half screen with windscreen is tested against the simulators and still to be confirmed on the boat. See
 > the [changelog](CHANGELOG.md).
 
@@ -167,7 +167,12 @@ is) and reopens the window on the DSI. It only reads the screen layout: it never
 
 If you use windscreen's [`screen-idle.sh`](https://github.com/modafocabr/windscreen/blob/main/tools/screen-idle.sh)
 (backlight off after 1 min without input), the installer adds one line so it doesn't turn the screen off while
-`/dev/shm/anchor_active` exists (backup in `screen-idle.sh.bak-anchorscreen`; the uninstaller removes the line).
+`/dev/shm/anchor_active` exists, and one so the backlight is at least `AS_SCREEN_MIN_PCT` (25 %) while the wind or
+anchor screen is on the DSI (`/dev/shm/wind_active` or `/dev/shm/anchor_screen`): at night the sun-based brightness
+goes down to 8 %, hard to read at anchor. Without those screens the brightness is left to the script; when the sun
+gives more, the higher value wins (these lines only check that the flag exists, so a flag left by an app that was
+killed keeps the minimum until it is removed or the Pi restarts). Backup in `screen-idle.sh.bak-anchorscreen`; the uninstaller removes both lines.
+To change the minimum, set `AS_SCREEN_MIN_PCT` in `anchorscreen.env` and run `install.sh` again (`0` removes it).
 
 Both apps only share flag files in `/dev/shm`: `anchor_screen` (anchorscreen's window is on the DSI, renewed every
 10 s) and `wind_active` (instruments on, renewed every second). A flag older than 60 s is ignored, so an app that died
@@ -224,6 +229,7 @@ All optional, see [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_NO_DPMS` | `1` | turn off X screen saver/DPMS while anchored (blanking is left to the backlight) |
 | `AS_BACKLIGHT` | *(first in `/sys/class/backlight`)* | backlight turned on on alarms; `off` = don't touch it |
 | `AS_ALARM_HOLD_S` | `15` | seconds the alarm stays full screen after it clears by itself (instruments on) |
+| `AS_SCREEN_MIN_PCT` | `25` | minimum DSI brightness (%) while wind or anchor is on screen, via `screen-idle.sh`; read by `install.sh`; `0` = none |
 | `AS_DISPLAY` / `AS_XAUTHORITY` / `AS_PROFILE` | `:0` / `~/.Xauthority` / `~/.anchorscreen-chromium` | X display and the kiosk's own Chromium profile |
 
 ## API

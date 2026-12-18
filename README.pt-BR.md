@@ -10,7 +10,7 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
 **[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
 instala e roda sozinho.
 
-> **Situação: 0.3.1, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
+> **Situação: 0.4.0, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
 > meio a meio com o windscreen foi testada com os simuladores e ainda vai ser conferida no barco. Ver o
 > [changelog](CHANGELOG.md).
 
@@ -166,7 +166,12 @@ está) e reabre a janela na DSI. Ele só lê o layout das telas: nunca troca mod
 
 Se você usa o [`screen-idle.sh`](https://github.com/modafocabr/windscreen/blob/main/tools/screen-idle.sh) do
 windscreen (apaga o backlight depois de 1 min sem mexer), o instalador acrescenta uma linha para ele não apagar
-enquanto existir `/dev/shm/anchor_active` (backup em `screen-idle.sh.bak-anchorscreen`; o desinstalador tira a linha).
+enquanto existir `/dev/shm/anchor_active`, e outra para o backlight ficar em pelo menos `AS_SCREEN_MIN_PCT` (25 %)
+enquanto a tela do vento ou da âncora estiver na DSI (`/dev/shm/wind_active` ou `/dev/shm/anchor_screen`): de noite o
+brilho pelo sol desce a 8 %, difícil de ler fundeado. Sem essas telas o brilho fica por conta do script; quando o sol
+dá mais, vale o maior (essas linhas só olham se o sinal existe, então um sinal deixado por um app que foi morto mantém o
+mínimo até ser apagado ou o Pi reiniciar). Backup em `screen-idle.sh.bak-anchorscreen`; o desinstalador tira as duas linhas. Para mudar
+o mínimo, ponha `AS_SCREEN_MIN_PCT` no `anchorscreen.env` e rode o `install.sh` de novo (`0` tira a linha).
 
 Os dois apps só dividem arquivos-sinal em `/dev/shm`: `anchor_screen` (a janela do anchorscreen está na DSI,
 renovado a cada 10 s) e `wind_active` (instrumentos ligados, renovado a cada segundo). Sinal com mais de 60 s é
@@ -223,6 +228,7 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_NO_DPMS` | `1` | desliga protetor de tela/DPMS do X com a âncora no fundo (quem apaga é o backlight) |
 | `AS_BACKLIGHT` | *(o primeiro de `/sys/class/backlight`)* | backlight aceso no alarme; `off` = não mexe |
 | `AS_ALARM_HOLD_S` | `15` | segundos que o alarme fica em tela cheia depois de acabar sozinho (instrumentos ligados) |
+| `AS_SCREEN_MIN_PCT` | `25` | brilho mínimo da DSI (%) com vento ou âncora na tela, pelo `screen-idle.sh`; lido pelo `install.sh`; `0` = nenhum |
 | `AS_DISPLAY` / `AS_XAUTHORITY` / `AS_PROFILE` | `:0` / `~/.Xauthority` / `~/.anchorscreen-chromium` | display do X e o perfil próprio do Chromium do kiosk |
 
 ## API
