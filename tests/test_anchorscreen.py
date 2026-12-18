@@ -410,6 +410,19 @@ class TestSounds(unittest.TestCase):
                 w.close()
 
 
+
+
+class InstallTest(unittest.TestCase):
+    def test_install_copies_every_page(self):
+        # 0.3.0 shipped kiosk.html but install.sh copied only index.html
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "install.sh"), encoding="utf-8") as f:
+            script = f.read()
+        if 'static/*.html' in script:
+            return
+        for name in os.listdir(os.path.join(root, "static")):
+            self.assertIn("static/" + name, script)
+
 if __name__ == "__main__":
     unittest.main()
 

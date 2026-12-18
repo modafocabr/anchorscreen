@@ -10,7 +10,7 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
 **[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
 instala e roda sozinho.
 
-> **Situação: 0.3.0, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
+> **Situação: 0.3.1, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
 > meio a meio com o windscreen foi testada com os simuladores e ainda vai ser conferida no barco. Ver o
 > [changelog](CHANGELOG.md).
 
