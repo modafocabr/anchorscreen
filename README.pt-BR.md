@@ -10,7 +10,7 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
 **[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
 instala e roda sozinho.
 
-> **Situação: 0.4.0, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
+> **Situação: 0.5.0, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
 > meio a meio com o windscreen foi testada com os simuladores e ainda vai ser conferida no barco. Ver o
 > [changelog](CHANGELOG.md).
 
@@ -230,6 +230,97 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_ALARM_HOLD_S` | `15` | segundos que o alarme fica em tela cheia depois de acabar sozinho (instrumentos ligados) |
 | `AS_SCREEN_MIN_PCT` | `25` | brilho mínimo da DSI (%) com vento ou âncora na tela, pelo `screen-idle.sh`; lido pelo `install.sh`; `0` = nenhum |
 | `AS_DISPLAY` / `AS_XAUTHORITY` / `AS_PROFILE` | `:0` / `~/.Xauthority` / `~/.anchorscreen-chromium` | display do X e o perfil próprio do Chromium do kiosk |
+
+## Seu próprio domínio com HTTPS (opcional)
+
+Em vez de `http://100.x.y.z:8100/`, a página pode responder em `https://ancora.exemplo.com.br/` (e o windscreen em
+`https://vento.exemplo.com.br/`), com certificado de verdade, e continuar acessível só pelo Tailscale. Os registros
+de DNS apontam para o endereço do Pi no Tailscale, e o certificado vem do Let's Encrypt pelo desafio DNS-01, que
+não precisa de porta aberta ([Let's Encrypt, tipos de desafio](https://letsencrypt.org/docs/challenge-types/)). O
+[Caddy](https://caddyserver.com/) no Pi faz o HTTPS e repassa para os dois apps.
+
+O anchorscreen atrás do proxy: toda conexão passa a vir de 127.0.0.1, então o anchorscreen pega o endereço do
+cliente no `X-Forwarded-For`, só de conexão do loopback (um processo do Pi) e só o último endereço da lista (o que o
+Caddy viu; o Caddy ignora o `X-Forwarded-*` mandado pelo cliente,
+[reverse_proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)). O `AS_ALLOWED_NETS` vale para
+esse endereço, e requisição com cabeçalho de proxy nunca conta como o kiosk. O teto de conexões do anchorscreen
+não enxerga os clientes atrás do proxy (o de páginas abertas enxerga), então o Caddy limita as conexões dele com o
+anchorscreen (`max_conns_per_host`, os mesmos 64 do teto do anchorscreen).
+
+Passos (domínio de exemplo `exemplo.com.br`, endereço do Tailscale `100.x.y.z`; faça backup do Pi antes):
+
+1. **DNS** (aqui na Cloudflare, plano grátis): registros `A` `ancora` e `vento` → `100.x.y.z`, proxy
+   **desligado** (nuvem cinza, "DNS only"). Um token de API para o DNS-01: My Profile → API Tokens → Create Token,
+   permissões **Zone · Zone · Read** e **Zone · DNS · Edit**, só para a sua zona
+   ([caddy-dns/cloudflare](https://github.com/caddy-dns/cloudflare)). O token fica só no Pi.
+2. **Portas 80/443.** O Pi-hole v6 serve a página de admin nas 80/443 por padrão (`webserver.port`
+   `80o,443os,[::]:80o,[::]:443os`). Mude; o DNS (53) não é afetado ([Pi-hole, configuração do FTL](https://docs.pi-hole.net/ftldns/configfile/)):
+   ```bash
+   sudo cp /etc/pihole/pihole.toml ~/pihole.toml.bak
+   sudo pihole-FTL --config webserver.port "8081o,8443os,[::]:8081o,[::]:8443os"
+   sudo ss -ltnp | grep -E ':(80|443|8081|8443) '
+   ```
+   O FTL deve reiniciar sozinho (o DNS para por um instante); se o `ss` ainda mostrar ele nas 80/443,
+   `sudo systemctl restart pihole-FTL`. O admin passa a ficar em `http://<pi>:8081/admin`.
+3. **Caddy** pelo repositório apt dele ([instalação](https://caddyserver.com/docs/install), inclui arm64), mais o
+   módulo de DNS da Cloudflare ([`caddy add-package`](https://caddyserver.com/docs/command-line), marcado como
+   experimental):
+   ```bash
+   sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+   sudo chmod o+r /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+   sudo apt update && sudo apt install -y caddy
+   sudo caddy add-package github.com/caddy-dns/cloudflare
+   sudo apt-mark hold caddy   # um apt upgrade poria de volta o binário sem o módulo
+   caddy list-modules | grep cloudflare
+   ```
+   Com o pacote travado, atualize o Caddy com `sudo caddy upgrade && sudo systemctl restart caddy`, que mantém o
+   módulo ([`caddy upgrade`](https://caddyserver.com/docs/command-line#caddy-upgrade), também experimental).
+4. **O token para o Caddy** ([variáveis de ambiente](https://caddyserver.com/docs/running#environment-variables)):
+   ```bash
+   sudo install -m 600 /dev/null /etc/caddy/.env
+   sudo nano /etc/caddy/.env          # uma linha: CF_API_TOKEN=<token>, sem aspas
+   sudo systemctl edit caddy          # acrescente as duas linhas abaixo e salve
+   ```
+   ```ini
+   [Service]
+   EnvironmentFile=/etc/caddy/.env
+   ```
+5. **`/etc/caddy/Caddyfile`** (troque o arquivo inteiro):
+   ```
+   (cf) {
+   	tls {
+   		dns cloudflare {env.CF_API_TOKEN}
+   		resolvers 1.1.1.1
+   	}
+   }
+   ancora.exemplo.com.br {
+   	import cf
+   	reverse_proxy 127.0.0.1:8100 {
+   		transport http {
+   			max_conns_per_host 64
+   		}
+   	}
+   }
+   vento.exemplo.com.br {
+   	import cf
+   	reverse_proxy 127.0.0.1:8099
+   }
+   ```
+   ```bash
+   sudo caddy validate --config /etc/caddy/Caddyfile
+   sudo systemctl restart caddy && journalctl -u caddy -n 30 --no-pager
+   ```
+   O log mostra "certificate obtained successfully" para cada nome. Os Server-Sent Events passam sem buffer (o
+   Caddy descarrega `text/event-stream` na hora).
+6. **O anchorscreen aceita o nome**: no `~/anchorscreen/anchorscreen.env`
+   `AS_ALLOWED_HOSTS=openplotter,openplotter.local,ancora.exemplo.com.br`, depois
+   `sudo systemctl restart anchorscreen` (o estado da âncora é mantido). Sem isso a página responde 421.
+
+Com o Tailscale ligado, abra `https://ancora.exemplo.com.br/` no celular. Os endereços antigos continuam valendo.
+O windscreen não tem checagem própria de rede nem de `Host` (só dados de leitura): atrás do Caddy, quem alcança o
+Caddy alcança ele, o que com esses registros quer dizer a sua rede do Tailscale.
 
 ## API
 

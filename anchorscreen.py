@@ -128,7 +128,7 @@ CFG = {
     "http_timeout_s": 30,
 }
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 log = logging.getLogger("anchorscreen")
 mono = time.monotonic  # idades e prazos: imune a acerto do relogio (Pi sem RTC)
@@ -1545,6 +1545,28 @@ def is_loopback(addr):
     return ip.is_loopback
 
 
+PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP")
+
+
+def forwarded_client(peer, xff):
+    """Endereco real do cliente. Atras de um proxy reverso no proprio Pi (ex.: Caddy com o
+    dominio), toda conexao chega de 127.0.0.1; o proxy diz quem e o cliente no X-Forwarded-For.
+    So vale vindo do loopback (um processo do Pi), e so o ultimo endereco da lista, que e o que
+    o proxy viu: os anteriores vem do proprio cliente e podem ser inventados. "" = invalido."""
+    if not xff or not is_loopback(peer):
+        return peer
+    last = xff.split(",")[-1].strip()
+    if last.startswith("["):
+        last = last[1:].split("]", 1)[0]
+    elif last.count(":") == 1:
+        last = last.split(":", 1)[0]
+    try:
+        ipaddress.ip_address(last.split("%", 1)[0])
+    except ValueError:
+        return ""
+    return last
+
+
 def num_in(body, key, lo, hi):
     """Numero de body[key] dentro de [lo, hi]; None se ausente; ValueError se invalido."""
     if key not in body or body[key] is None:
@@ -1603,8 +1625,18 @@ def make_handler(anchor, sound, kiosk=None):
             self.end_headers()
             self.wfile.write(body)
 
+        def _client(self):
+            """Cliente real (o do X-Forwarded-For quando a conexao vem do proxy no Pi)."""
+            xff = ",".join(self.headers.get_all("X-Forwarded-For") or [])
+            return forwarded_client(self.client_address[0], xff)
+
+        def _local(self):
+            """O proprio Pi (o kiosk), e nao alguem chegando pelo proxy reverso."""
+            return is_loopback(self.client_address[0]) and not any(
+                self.headers.get(h) is not None for h in PROXY_HEADERS)
+
         def _gate(self):
-            if not client_allowed(self.client_address[0]):
+            if not client_allowed(self._client()):
                 self._send(403, {"error": "client network not allowed"})
                 return False
             if not host_allowed(self.headers.get("Host")):
@@ -1629,7 +1661,7 @@ def make_handler(anchor, sound, kiosk=None):
                                                "form-action 'none'"})
             if u.path == "/kiosk":
                 # moldura da DSI (so no proprio Pi): ancora + vento do windscreen lado a lado
-                if not is_loopback(self.client_address[0]):
+                if not self._local():
                     return self._send(403, {"error": "local only"})
                 try:
                     with open(os.path.join(CFG["static"], "kiosk.html"), "rb") as f:
@@ -1717,7 +1749,7 @@ def make_handler(anchor, sound, kiosk=None):
                     ok, msg = True, ""
                 elif u == "/api/where":
                     # so a janela do kiosk, aberta no proprio Pi, informa onde esta
-                    if not is_loopback(self.client_address[0]) or kiosk is None:
+                    if not self._local() or kiosk is None:
                         return self._send(403, {"error": "local only"})
                     w = {k: finite(body.get(k)) for k in ("x", "y", "ow", "oh", "sw", "sh", "dpr")}
                     if any(v is None for v in w.values()):
@@ -1731,7 +1763,7 @@ def make_handler(anchor, sound, kiosk=None):
                     return self._send(404, {"error": "not found"})
             except ValueError as e:
                 return self._send(400, {"ok": False, "error": str(e)})
-            who = self.client_address[0]
+            who = self._client()
             if ok:
                 log.info("comando %s %s (de %s)", u, json.dumps(body) if body else "", who)
             else:
@@ -1744,7 +1776,7 @@ def make_handler(anchor, sound, kiosk=None):
             self.wfile.flush()
 
         def _stream(self):
-            local = is_loopback(self.client_address[0])  # o kiosk do proprio Pi nunca fica de fora
+            local = self._local()  # o kiosk do proprio Pi nunca fica de fora
             if not local and not streams.acquire(blocking=False):
                 return self._send(503, {"error": "too many open pages"})
             try:
