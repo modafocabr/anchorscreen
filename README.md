@@ -10,7 +10,7 @@ Built aboard S/V *Sailing Utopia* (Skysail 39). Sister project of
 **[windscreen](https://github.com/modafocabr/windscreen)**, the wind display. The two are independent: each one
 installs and runs on its own.
 
-> **Status: 0.3.0, under development.** Installed and working on our Pi (commands, kiosk on the DSI). The
+> **Status: 0.3.1, under development.** Installed and working on our Pi (commands, kiosk on the DSI). The
 > half/half screen with windscreen is tested against the simulators and still to be confirmed on the boat. See
 > the [changelog](CHANGELOG.md).
 

@@ -53,7 +53,7 @@ fi
 mkdir -p "$DEST/static"
 if [ "$SRC" != "$DEST" ]; then
   cp "$SRC/anchorscreen.py" "$DEST/"
-  cp "$SRC/static/index.html" "$DEST/static/"
+  cp "$SRC"/static/*.html "$DEST/static/"   # index.html and kiosk.html (DSI frame page)
   cp "$SRC/uninstall.sh" "$DEST/" 2>/dev/null || true
 fi
 [ -f "$DEST/anchorscreen.env" ] || cp "$SRC/anchorscreen.env.example" "$DEST/anchorscreen.env" 2>/dev/null || touch "$DEST/anchorscreen.env"
