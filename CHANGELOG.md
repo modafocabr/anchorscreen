@@ -27,6 +27,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 - Requirements: the Signal K user needs **Admin** permission (Read/Write is refused on the plugin's routes).
+- Requirements: where to set the GPS antenna distance from the bow, and that the plugin applies it on drop only
+  with a true heading in Signal K.
 
 ## [0.2.0] - 2026-12-16
 

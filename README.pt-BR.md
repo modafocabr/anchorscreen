@@ -91,9 +91,16 @@ O que o plugin faz, pelo código dele ([`src/index.ts`](https://github.com/sbend
 
 ## Requisitos (lado do Signal K)
 
-1. **signalk-anchoralarm-plugin** instalado e ligado (admin do Signal K → Appstore). Informe as medidas do barco e a
-   posição da antena do GPS em Server → Settings, e revise as configurações do plugin: State, Warning Percentage e
-   a notificação dela, Fudge Factor, No position alarm, Incomplete Anchor Alarm Time.
+1. **signalk-anchoralarm-plugin** instalado e ligado (admin do Signal K → Appstore). Revise as configurações do
+   plugin: State, Warning Percentage e a notificação dela, Fudge Factor, No position alarm, Incomplete Anchor Alarm
+   Time, e "The height of the bow from the water" (altura do rolete de proa, usada no comprimento da amarra).
+   - **Posição da antena do GPS:** admin do Signal K, **Server → Settings → Vessel Base Data → GPS Distance From
+     Bow**, em metros da antena até o rolete de proa (vira `sensors.gps.fromBow`). Ao soltar a âncora, o plugin
+     leva a posição do barco para a frente por essa distância, na direção de `navigation.headingTrue`, e a marca
+     da âncora fica na proa; e soma a mesma distância ao raio calculado pela amarra. Sem proa verdadeira no
+     Signal K, o deslocamento não é aplicado ao soltar
+     ([`computeBowLocation`](https://github.com/sbender9/signalk-anchoralarm-plugin/blob/master/src/index.ts);
+     o campo está em [`VesselConfiguration.js`](https://github.com/SignalK/signalk-server/blob/v2.6.2/packages/server-admin-ui/src/views/ServerConfig/VesselConfiguration.js)).
 2. **Um usuário do Signal K com permissão Admin** para o anchorscreen. O Signal K só deixa um admin usar as rotas
    REST de um plugin (`/plugins/anchoralarm/...`), a não ser que o plugin declare uma permissão menor para elas, e
    o signalk-anchoralarm-plugin 2.0.1 não declara ([`tokensecurity.ts`](https://github.com/SignalK/signalk-server/blob/master/src/tokensecurity.ts),

@@ -93,9 +93,16 @@ What the plugin does, from its source ([`src/index.ts`](https://github.com/sbend
 
 ## Requirements (Signal K side)
 
-1. **signalk-anchoralarm-plugin** installed and enabled (Signal K admin → Appstore). Set your boat's dimensions and
-   the GPS antenna position in Server → Settings, and review the plugin settings: State, Warning Percentage and its
-   notification, Fudge Factor, No position alarm, Incomplete Anchor Alarm Time.
+1. **signalk-anchoralarm-plugin** installed and enabled (Signal K admin → Appstore). Review the plugin settings:
+   State, Warning Percentage and its notification, Fudge Factor, No position alarm, Incomplete Anchor Alarm Time,
+   and "The height of the bow from the water" (bow roller height, used for the rode length).
+   - **GPS antenna position:** Signal K admin, **Server → Settings → Vessel Base Data → GPS Distance From Bow**, in
+     meters from the antenna to the bow roller (it becomes `sensors.gps.fromBow`). When the anchor is dropped the
+     plugin moves the boat position forward by that distance along `navigation.headingTrue`, so the anchor mark
+     lands at the bow, and it adds the same distance to a radius computed from the rode. Without a true heading in
+     Signal K the offset is not applied on drop
+     ([`computeBowLocation`](https://github.com/sbender9/signalk-anchoralarm-plugin/blob/master/src/index.ts);
+     the field is in [`VesselConfiguration.js`](https://github.com/SignalK/signalk-server/blob/v2.6.2/packages/server-admin-ui/src/views/ServerConfig/VesselConfiguration.js)).
 2. **A Signal K user with Admin permission** for anchorscreen. Signal K only lets a plugin's REST routes
    (`/plugins/anchoralarm/...`) be used by an admin, unless the plugin declares a lower permission for them, and
    signalk-anchoralarm-plugin 2.0.1 doesn't ([`tokensecurity.ts`](https://github.com/SignalK/signalk-server/blob/master/src/tokensecurity.ts),
