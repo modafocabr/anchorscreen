@@ -10,7 +10,7 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39). Projeto irmão do
 **[windscreen](https://github.com/modafocabr/windscreen)**, a tela de vento. Os dois são independentes: cada um
 instala e roda sozinho.
 
-> **Situação: 0.5.0, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
+> **Situação: 0.5.1, em desenvolvimento.** Instalado e funcionando no nosso Pi (comandos, kiosk na DSI). A tela
 > meio a meio com o windscreen foi testada com os simuladores e ainda vai ser conferida no barco. Ver o
 > [changelog](CHANGELOG.md).
 
@@ -309,11 +309,12 @@ Passos (domínio de exemplo `exemplo.com.br`, endereço do Tailscale `100.x.y.z`
    }
    ```
    ```bash
-   sudo caddy validate --config /etc/caddy/Caddyfile
+   sudo sh -c 'set -a; . /etc/caddy/.env; caddy validate --config /etc/caddy/Caddyfile'
    sudo systemctl restart caddy && journalctl -u caddy -n 30 --no-pager
    ```
    O log mostra "certificate obtained successfully" para cada nome. Os Server-Sent Events passam sem buffer (o
-   Caddy descarrega `text/event-stream` na hora).
+   Caddy descarrega `text/event-stream` na hora). O `caddy validate` rodado na mão não lê o `/etc/caddy/.env` (só
+   o serviço lê), por isso o `set -a`: sem ele a checagem falha com `API token '' appears invalid`.
 6. **O anchorscreen aceita o nome**: no `~/anchorscreen/anchorscreen.env`
    `AS_ALLOWED_HOSTS=openplotter,openplotter.local,ancora.exemplo.com.br`, depois
    `sudo systemctl restart anchorscreen` (o estado da âncora é mantido). Sem isso a página responde 421.
