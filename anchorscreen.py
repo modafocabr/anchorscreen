@@ -128,7 +128,7 @@ CFG = {
     "http_timeout_s": 30,
 }
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 log = logging.getLogger("anchorscreen")
 mono = time.monotonic  # idades e prazos: imune a acerto do relogio (Pi sem RTC)
