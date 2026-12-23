@@ -315,7 +315,19 @@
     themeMode = themeMode === "auto" ? "day" : themeMode === "day" ? "night" : "auto";
     store.set("as-theme", themeMode); applyTheme();
   };
-  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  // Cores do tema lidas uma vez por tema (getComputedStyle a cada desenho custa no Pi)
+  const COLOR_VARS = ["--grid", "--text", "--text-2", "--text-3", "--warn", "--bad", "--ok", "--accent", "--boat"];
+  let colors = null, colorsTheme = null;
+  const css = (name) => {
+    const th = document.documentElement.dataset.theme || "";
+    if (!colors || colorsTheme !== th) {
+      const cs = getComputedStyle(document.documentElement);
+      colors = {};
+      for (const v of COLOR_VARS) colors[v] = cs.getPropertyValue(v).trim();
+      colorsTheme = th;
+    }
+    return name in colors ? colors[name] : getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  };
 
   /* ---------------- formatos ---------------- */
   const m = (v) => (v == null || !isFinite(v)) ? "--" : Math.round(v).toString();
@@ -338,17 +350,59 @@
     for (const s of [5, 10, 20, 25, 50, 100, 200, 250, 500]) if (span / s <= 4) return s;
     return 1000;
   }
-  function drawMap() {
-    while (map.firstChild) map.removeChild(map.firstChild);
-    const note = $("mapNote");
-    if (!st || !st.pos && !st.anchor) { note.textContent = "sem posição do GPS"; return; }
+  // Camadas fixas (aneis, raios, trilha, ancora) so sao refeitas quando muda o que elas mostram
+  // (escala, ancora, raio, trilha, tema, tamanho da tela); a cada estado so o barco, a linha ate
+  // a ancora e o fim da trilha mudam de lugar. A trilha tem ate 2.880 pontos.
+  let trackCache = { src: null, c0: null, c1: null, pts: [], str: "", far: 0 };
+  function trackXY(center) {
+    const tc = trackCache;
+    if (tc.src !== track || (track.length && (tc.c0 !== center[0] || tc.c1 !== center[1]))) {
+      const pts = track.map((p) => toXY(p, center));
+      let far = 0;
+      for (const q of pts) far = Math.max(far, Math.hypot(q[0], q[1]));
+      trackCache = { src: track, c0: center[0], c1: center[1], pts, far,
+                     str: pts.map((q) => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" ") };
+    }
+    return trackCache;
+  }
+  let mapSig = null, mapLive = null, trackGen = 0, trackSeen = null;
+  function setAttrs(e, attrs) {
+    const v = e._v || (e._v = {});
+    for (const k in attrs) { const s = String(attrs[k]); if (v[k] !== s) { v[k] = s; e.setAttribute(k, s); } }
+  }
+  function setNote(text) { const note = $("mapNote"); if (note.textContent !== text) note.textContent = text; }
+  function drawMap(force) {
+    if (!st || !st.pos && !st.anchor) {
+      if (mapSig !== "empty") { while (map.firstChild) map.removeChild(map.firstChild); mapSig = "empty"; mapLive = null; }
+      setNote("sem posição do GPS");
+      return;
+    }
     const center = st.anchor || st.pos;
     const boat = st.pos ? toXY(st.pos, center) : null;
+    const tc = trackXY(center);
     let span = 30;
     if (st.max_radius) span = Math.max(span, st.max_radius * 1.2);
     if (boat) span = Math.max(span, Math.hypot(boat[0], boat[1]) * 1.15);
-    for (const p of track) { const q = toXY(p, center); span = Math.max(span, Math.hypot(q[0], q[1]) * 1.1); }
+    if (tc.pts.length) span = Math.max(span, tc.far * 1.1);
     span = Math.min(span, 5000);
+    if (trackSeen !== tc) { trackSeen = tc; trackGen++; }
+    const sig = [document.documentElement.dataset.theme, span, st.anchor ? center.join() : "", st.warn_radius,
+                 st.max_radius, trackGen, !!boat].join("|");
+    if (force === true || sig !== mapSig || !mapLive) {
+      mapSig = sig;
+      mapLive = buildMap(span, center, boat, tc);
+    }
+    const L = mapLive;
+    if (boat) {
+      if (L.tail) setAttrs(L.tail, { points: L.tailFrom + " " + boat[0].toFixed(1) + "," + boat[1].toFixed(1) });
+      if (L.line) setAttrs(L.line, { x2: boat[0], y2: boat[1] });
+      setAttrs(L.halo, { cx: boat[0], cy: boat[1] });
+      setAttrs(L.dot, { cx: boat[0], cy: boat[1] });
+    }
+  }
+  function buildMap(span, center, boat, tc) {
+    while (map.firstChild) map.removeChild(map.firstChild);
+    const L = {};
     map.setAttribute("viewBox", [-span, -span, 2 * span, 2 * span].join(" "));
     const k = span / 100;   // espessuras e textos proporcionais ao zoom
     // aneis de escala
@@ -366,29 +420,39 @@
     if (st.anchor) {
       if (st.warn_radius) el("circle", { cx: 0, cy: 0, r: st.warn_radius, fill: "none", stroke: css("--warn"), "stroke-width": 0.8 * k, "stroke-dasharray": (3 * k) + " " + (2 * k), opacity: .8 });
       if (st.max_radius) el("circle", { cx: 0, cy: 0, r: st.max_radius, fill: css("--bad"), "fill-opacity": 0.06, stroke: css("--bad"), "stroke-width": 1.2 * k });
-      if (track.length > 1 || (track.length && boat)) {
-        const pts = track.map((p) => toXY(p, center));
-        if (boat) pts.push(boat);
-        el("polyline", { points: pts.map((q) => q[0].toFixed(1) + "," + q[1].toFixed(1)).join(" "), fill: "none",
-                         stroke: css("--accent"), "stroke-width": 0.9 * k, "stroke-linejoin": "round", opacity: .85 });
+      const pts = tc.pts;
+      if (pts.length > 1 || (pts.length && boat)) {
+        // Uma linha so, como antes: a parte fixa (pontos gravados) e o fim que segue o barco no
+        // mesmo grupo com a opacidade; o disco no ultimo ponto gravado faz a juncao redonda.
+        const g = el("g", { opacity: .85 });
+        const line = { fill: "none", stroke: css("--accent"), "stroke-width": 0.9 * k, "stroke-linejoin": "round" };
+        if (pts.length > 1) el("polyline", Object.assign({ points: tc.str }, line), g);
+        if (boat) {
+          const last = pts[pts.length - 1];
+          L.tailFrom = last[0].toFixed(1) + "," + last[1].toFixed(1);
+          if (pts.length > 1) el("circle", { cx: last[0].toFixed(1), cy: last[1].toFixed(1), r: 0.45 * k, fill: css("--accent") }, g);
+          L.tail = el("polyline", Object.assign({ points: L.tailFrom }, line), g);
+        }
       }
-      if (boat) el("line", { x1: 0, y1: 0, x2: boat[0], y2: boat[1], stroke: css("--text-3"), "stroke-width": 0.7 * k, "stroke-dasharray": (1.5 * k) + " " + (1.5 * k) });
+      if (boat) L.line = el("line", { x1: 0, y1: 0, x2: boat[0], y2: boat[1], stroke: css("--text-3"), "stroke-width": 0.7 * k, "stroke-dasharray": (1.5 * k) + " " + (1.5 * k) });
       // ancora: simbolo simples
       const g = el("g", { transform: "translate(0,0) scale(" + k + ")" });
       el("circle", { cx: 0, cy: -4, r: 1.6, fill: "none", stroke: css("--text"), "stroke-width": 0.9 }, g);
       el("line", { x1: 0, y1: -2.4, x2: 0, y2: 4.5, stroke: css("--text"), "stroke-width": 0.9 }, g);
       el("line", { x1: -2.6, y1: -0.8, x2: 2.6, y2: -0.8, stroke: css("--text"), "stroke-width": 0.9 }, g);
       el("path", { d: "M -4 2 Q 0 7 4 2", fill: "none", stroke: css("--text"), "stroke-width": 0.9 }, g);
-      note.textContent = st.max_radius ? "" : "fundeio incompleto: falta definir o raio";
+      setNote(st.max_radius ? "" : "fundeio incompleto: falta definir o raio");
     } else {
-      note.textContent = "âncora não marcada";
+      setNote("âncora não marcada");
     }
     if (boat) {
-      el("circle", { cx: boat[0], cy: boat[1], r: 4.5 * k, fill: css("--boat"), "fill-opacity": .18 });
-      el("circle", { cx: boat[0], cy: boat[1], r: 2.2 * k, fill: css("--boat") });
+      L.halo = el("circle", { cx: boat[0], cy: boat[1], r: 4.5 * k, fill: css("--boat"), "fill-opacity": .18 });
+      L.dot = el("circle", { cx: boat[0], cy: boat[1], r: 2.2 * k, fill: css("--boat") });
     }
+    for (const e of [L.tail, L.line, L.halo, L.dot]) if (e) e._v = {};
+    return L;
   }
-  addEventListener("resize", drawMap);
+  addEventListener("resize", () => drawMap(true));
 
   /* ---------------- painel ---------------- */
   function chip(text, bad) {

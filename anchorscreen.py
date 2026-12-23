@@ -19,6 +19,7 @@ Python 3.7+ (so biblioteca padrao).
 
 import base64
 import datetime
+import glob
 import ipaddress
 import json
 import logging
@@ -88,6 +89,11 @@ CFG = {
     "pos_stale_s": env("AS_POS_STALE_S", 30.0),        # sem posicao do GPS por isso = falha
     "sk_lost_s": env("AS_SK_LOST_S", 30.0),            # sem Signal K por isso (com ancora) = falha
     "plugin_stale_s": env("AS_PLUGIN_STALE_S", 90.0),  # plugin sem publicar por isso = falha
+    # Carencia do boot: o Signal K leva ~45 s para responder depois que o Pi liga. Ate a primeira
+    # conexao, a falta de Signal K e de posicao so vira falha quando o sistema tiver isto (s) de
+    # ligado (/proc/uptime). Um reinicio do servico mais tarde nao ganha carencia. Depois da
+    # primeira conexao valem os prazos acima, sem carencia nenhuma.
+    "boot_grace_s": env("AS_BOOT_GRACE_S", 90.0),
     # "Raio = distancia": manda pro plugin a distancia atual + esta folga (m). 0 = deixa o
     # plugin calcular (distancia + o "Fudge Factor" dele).
     "radius_margin_m": env("AS_RADIUS_MARGIN_M", 10.0),
@@ -128,7 +134,7 @@ CFG = {
     "http_timeout_s": 30,
 }
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 log = logging.getLogger("anchorscreen")
 mono = time.monotonic  # idades e prazos: imune a acerto do relogio (Pi sem RTC)
@@ -157,6 +163,16 @@ def bearing_deg(lat1, lon1, lat2, lon2):
     y = math.sin(dl) * math.cos(p2)
     x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
     return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def system_uptime(path="/proc/uptime"):
+    """Segundos desde o boot do sistema, ou None (fora do Linux, sem /proc)."""
+    try:
+        with open(path) as f:
+            v = float(f.read().split()[0])
+        return v if math.isfinite(v) and v >= 0 else None
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def finite(v):
@@ -482,6 +498,9 @@ def signalk_reader(anchor, stop):
 # Som: WAVs gerados aqui mesmo (sem arquivo de terceiros) e tocados em loop pelo aplay
 # --------------------------------------------------------------------------------------
 RATE = 22050
+SOUND_KINDS = ("alarm", "warn", "fault")
+SELFTEST_TIMEOUT_S = 3.0   # aplay de 0,2 s de silencio que passa disso: dispositivo travado
+SELFTEST_RETRY_S = 60.0    # com erro de som, refaz o autoteste a cada isto (s)
 
 
 def _tone(freq_fn, secs, amp=0.85):
@@ -516,20 +535,29 @@ def build_sounds(folder):
     os.makedirs(folder, exist_ok=True)
     files = {}
     for name, parts in pats.items():
-        samples = [s for p in parts for s in p]
-        path = os.path.join(folder, name + ".wav")
-        tmp = path + ".tmp"
-        w = wave.open(tmp, "wb")
-        try:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(RATE)
-            w.writeframes(struct.pack("<%dh" % len(samples), *samples))
-        finally:
-            w.close()
-        os.replace(tmp, path)
-        files[name] = path
+        files[name] = _write_wav(os.path.join(folder, name + ".wav"), [s for p in parts for s in p])
     return files
+
+
+def build_selftest(folder):
+    """0,2 s de silencio no mesmo formato dos alarmes: o autoteste abre o dispositivo de audio
+    de verdade (pega "device busy", "no such device", formato recusado) sem tocar nada."""
+    os.makedirs(folder, exist_ok=True)
+    return _write_wav(os.path.join(folder, "selftest.wav"), _silence(0.2))
+
+
+def _write_wav(path, samples):
+    tmp = path + ".tmp"
+    w = wave.open(tmp, "wb")
+    try:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(struct.pack("<%dh" % len(samples), *samples))
+    finally:
+        w.close()
+    os.replace(tmp, path)
+    return path
 
 
 class Sound:
@@ -538,17 +566,32 @@ class Sound:
         self.want = None         # "alarm" | "warn" | "fault" | None
         self.test_until = 0.0    # monotonic
         self.player = shutil.which(CFG["audio_player"])
-        self.error = None if self.player else "player de áudio '%s' não encontrado" % CFG["audio_player"]
+        # Dois tipos de erro: fixed_error nao tem conserto sem reiniciar (sem player, sem os
+        # sons) e nada o apaga; error vem de tocar (aplay que falhou) e some quando o
+        # dispositivo volta a tocar (alarme ou autoteste).
+        self.fixed_error = None if self.player else "player de áudio '%s' não encontrado" % CFG["audio_player"]
+        self.error = None
         self.playing = None
         self.proc = None
+        # Autoteste silencioso: None = ainda nao (ou o player nao e o aplay), True = o
+        # dispositivo abriu e tocou o silencio, False = falhou (o erro vai em self.error).
+        # Sem ele, "ok" so queria dizer "nada falhou ainda", ja que fora do alarme nada toca.
+        self.verified = None
+        self.selftest_m = -1e9
+        self.selftest_file = None
         try:
             self.files = build_sounds(CFG["sound_dir"])
         except Exception as e:  # sem som ainda tem a tela: nunca derruba o servico
             self.files = {}
-            self.error = "não consegui gerar os sons em %s: %s" % (CFG["sound_dir"], e)
-        if self.error:
-            log.warning("som: %s - o alarme NAO vai tocar no Pi", self.error)
+            self.fixed_error = "não consegui gerar os sons em %s: %s" % (CFG["sound_dir"], e)
+        try:
+            self.selftest_file = build_selftest(CFG["sound_dir"])
+        except Exception as e:  # sem autoteste o som continua: so o "verified" fica None
+            log.warning("som: nao consegui gerar o arquivo do autoteste: %s", e)
+        if self.fixed_error:
+            log.warning("som: %s - o alarme NAO vai tocar no Pi", self.fixed_error)
         self.stop_ev = threading.Event()
+        self.popen = subprocess.Popen
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
@@ -566,11 +609,16 @@ class Sound:
 
     def status(self):
         with self.lock:
-            err = self.error
+            fixed = self.fixed_error
+            if fixed is None and not all(k in self.files for k in SOUND_KINDS):
+                fixed = "faltam os sons do alarme em %s" % CFG["sound_dir"]
+            err = fixed or self.error
             if not self.thread.is_alive() and not self.stop_ev.is_set():
                 err = "a rotina de som parou (veja o log)"
+            # com erro fixo o autoteste nao prova nada (o silencio toca, a sirene nao existe)
             return {"ok": err is None, "error": err, "playing": self.playing,
-                    "testing": mono() < self.test_until}
+                    "testing": mono() < self.test_until,
+                    "verified": None if fixed else self.verified}
 
     def _cmd(self, path):
         if os.path.basename(self.player).startswith("aplay"):
@@ -595,8 +643,89 @@ class Sound:
                     self.playing = None
                 self.stop_ev.wait(2)
 
+    def _is_aplay(self):
+        return bool(self.player) and os.path.basename(self.player).startswith("aplay")
+
+    def _selftest_due(self, now_m):
+        """Na partida, e de novo a cada SELFTEST_RETRY_S enquanto houver erro de som (um
+        "device busy" passageiro nao pode deixar o aviso preso: fora do alarme nada toca)."""
+        if not self.selftest_file or not self._is_aplay():
+            return False
+        with self.lock:
+            if self.fixed_error or not self.files:
+                return False  # sem player ou sem os sons: nao ha o que conferir
+            if self.verified is None:
+                return True
+            return self.error is not None and now_m - self.selftest_m >= SELFTEST_RETRY_S
+
+    def selftest(self):
+        """Toca 0,2 s de silencio no AS_AUDIO_DEVICE e guarda o resultado. Nada audivel.
+        True/False = resultado; None = interrompido (pediram o alarme: ele vem antes)."""
+        self.selftest_m = mono()
+        name = os.path.basename(self.player)
+        try:
+            p = self.popen(self._cmd(self.selftest_file), stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return self._selftest_result("autoteste: falha ao chamar %s: %s" % (self.player, e))
+        self.proc = p
+        deadline = mono() + SELFTEST_TIMEOUT_S
+        interrupted = timed_out = stuck = False
+        while p.poll() is None:
+            if self._current() or self.stop_ev.is_set():
+                interrupted = True
+                break
+            if mono() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.02)
+        if p.poll() is None:
+            try:
+                p.kill()
+                p.wait(2)
+            except subprocess.TimeoutExpired:
+                stuck = True  # preso no kernel (estado D): larga e segue, a thread nao trava
+            except OSError:
+                pass
+        err_txt = b""
+        if p.stderr:
+            try:
+                if not stuck:
+                    err_txt = p.stderr.read(2000)
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    p.stderr.close()
+                except OSError:
+                    pass
+        if interrupted:
+            return None
+        if stuck or timed_out:
+            return self._selftest_result("autoteste: %s não terminou em %.0f s (dispositivo ocupado?)"
+                                         % (name, SELFTEST_TIMEOUT_S))
+        if p.returncode != 0:
+            return self._selftest_result("autoteste: %s saiu com código %s: %s" % (
+                name, p.returncode, err_txt.decode(errors="replace").strip()[:300]))
+        return self._selftest_result(None)
+
+    def _selftest_result(self, err):
+        with self.lock:
+            before = (self.verified, self.error)
+            self.verified = err is None
+            self.error = err  # so o erro de tocar: o fixed_error nunca e apagado daqui
+            if (self.verified, self.error) != before:
+                if err:
+                    log.warning("som: %s - o alarme NAO vai tocar no Pi", err)
+                else:
+                    log.info("som: autoteste ok (dispositivo %s)", CFG["audio_device"] or "padrao do ALSA")
+        return err is None
+
     def _play_once(self):
         kind = self._current()
+        if not kind and self._selftest_due(mono()):
+            self.selftest()
+            return
         if not kind or not self.player or kind not in self.files:
             with self.lock:
                 self.playing = None
@@ -604,10 +733,10 @@ class Sound:
             return
         with self.lock:
             self.playing = kind
-        is_aplay = os.path.basename(self.player).startswith("aplay")
+        is_aplay = self._is_aplay()
         try:
             # aplay escreve pouco no stderr; outro player pode escrever muito e travar no pipe
-            p = subprocess.Popen(self._cmd(self.files[kind]), stdout=subprocess.DEVNULL,
+            p = self.popen(self._cmd(self.files[kind]), stdout=subprocess.DEVNULL,
                                  stderr=subprocess.PIPE if is_aplay else subprocess.DEVNULL)
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             with self.lock:
@@ -642,7 +771,11 @@ class Sound:
         with self.lock:
             if rc == 0:
                 self.error = None
+                if is_aplay:
+                    self.verified = True  # tocou de verdade: vale como autoteste
                 return
+            if is_aplay:
+                self.verified = False
             new = "%s saiu com código %s: %s" % (os.path.basename(self.player), rc,
                                                  err.decode(errors="replace").strip()[:300])
             if new != self.error:
@@ -671,6 +804,12 @@ class Anchor:
         self.save_lock = threading.Lock()
         self.seq = 0
         t0 = mono()
+        self.start_m = t0                # partida do servico
+        # carencia que sobra do boot: AS_BOOT_GRACE_S menos o tempo que o sistema ja estava ligado
+        # na partida (reinicio do servico mais tarde = sem carencia; fora do Linux = sem carencia)
+        up = system_uptime()
+        self.grace_s = max(0.0, CFG["boot_grace_s"] - up) if up is not None else 0.0
+        self.ever_connected = False      # ja conectou ao Signal K alguma vez desde a partida
         self.sk_connected = False
         self.sk_up_m = t0                # ultima vez que estava conectado
         self.sk_auth = None              # None = ok; "missing"/"invalid" = Signal K exige token
@@ -743,8 +882,17 @@ class Anchor:
     # ---- conexao
     def on_connect(self, auth, plugin=None):
         with self.lock:
+            now_m = mono()
+            if not self.ever_connected:
+                self.ever_connected = True
+                # Primeira conexao ainda dentro da carencia do boot: o GPS e o plugin ganham o
+                # prazo normal contado daqui (antes da conexao nada podia chegar). Fora da
+                # carencia o "sem Signal K" ja tocou: nada muda, o alarme continua sem pausa.
+                if now_m - self.start_m < self.grace_s:
+                    self.pos_m = max(self.pos_m, now_m)
+                    self.radius_m = max(self.radius_m, now_m)
             self.sk_connected = True
-            self.sk_up_m = mono()
+            self.sk_up_m = now_m
             self.sk_auth = auth
             self.plugin_ok = plugin
             if plugin is False:
@@ -968,17 +1116,20 @@ class Anchor:
             if pc:
                 causes.append(pc)
             # Os prazos contam do ultimo dado bom, nao da (re)conexao: um Signal K reiniciando
-            # em loop (sobe 20 s, cai 2 s) nao pode zerar a vigia.
-            if not self.sk_connected and now_m - self.sk_up_m >= CFG["sk_lost_s"]:
+            # em loop (sobe 20 s, cai 2 s) nao pode zerar a vigia. So antes da primeira conexao,
+            # e so logo depois do boot do Pi, vale a carencia (o Signal K demora a subir). Os
+            # prazos normais continuam valendo como minimo.
+            grace = 0.0 if self.ever_connected else self.grace_s
+            if not self.sk_connected and now_m - self.sk_up_m >= max(CFG["sk_lost_s"], grace):
                 causes.append({"id": "sk_down", "rank": 3, "kind": "fault", "sound": True,
                                "text": "sem conexão com o Signal K"})
             elif self.sk_connected and self.sk_auth:
                 causes.append({"id": "sk_auth", "rank": 3, "kind": "fault", "sound": True,
                                "text": "o Signal K pede login (token)"})
-            elif now_m - self.pos_m >= CFG["pos_stale_s"]:
+            elif now_m - self.pos_m >= max(CFG["pos_stale_s"], grace):
                 causes.append({"id": "no_pos", "rank": 3, "kind": "fault", "sound": True,
                                "text": "GPS sem posição"})
-            elif now_m - self.radius_m >= CFG["plugin_stale_s"]:
+            elif now_m - self.radius_m >= max(CFG["plugin_stale_s"], grace):
                 # o plugin publica currentRadius a cada posicao recebida (checkPosition)
                 causes.append({"id": "plugin_silent", "rank": 2, "kind": "fault", "sound": True,
                                "text": "o plugin de âncora não está publicando"
@@ -1219,6 +1370,10 @@ class Kiosk:
         self.last_wake = -1e9
         self.last_dpms = -1e9
         self.last_geo_check = -1e9
+        self.last_xrandr = -1e9   # ultima leitura do xrandr na checagem de hotplug
+        self.drm_sig = None       # estado dos conectores em /sys/class/drm na ultima leitura
+        self.drm_changed = -1e9   # quando esse estado mudou (a TV ligou/desligou)
+        self.drm_glob = "/sys/class/drm/card*-*/status"
         self.last_where_check = -1e9
         self.last_backlight = -1e9
         self.where = None
@@ -1297,11 +1452,40 @@ class Kiosk:
             except ValueError:
                 pass
             self._warn_once("geometry", "AS_GEOMETRY invalido (x,y,w,h): %r" % CFG["geometry"])
-        g = parse_monitors(self._x(["xrandr", "--listmonitors"]), CFG["monitor"])
+        # --current: so le o layout que o X ja tem. Sem ele o xrandr manda o X sondar todas as
+        # saidas (bem mais lento no Bookworm, ~140 ms contra ~60 ms no Pi 4). O X ja fica
+        # sabendo do hotplug sozinho (evento do kernel), entao a leitura continua certa.
+        g = parse_monitors(self._x(["xrandr", "--current", "--listmonitors"]), CFG["monitor"])
         if g is None and not strict:
             self._warn_once("monitor", "monitor %r nao encontrado no xrandr: usando 0,0 800x480" % CFG["monitor"])
             return [0, 0, 800, 480]
         return g
+
+    def _drm_status(self):
+        """Estado dos conectores de video (connected/disconnected) lido do sysfs, quase de
+        graca. None = sem sysfs (ai o xrandr e lido sempre)."""
+        try:
+            paths = sorted(glob.glob(self.drm_glob))
+            if not paths:
+                return None
+            out = []
+            for p in paths:
+                with open(p) as f:
+                    out.append((p, f.read().strip()))
+            return tuple(out)
+        except OSError:
+            return None
+
+    def _geo_due(self, now):
+        """Hora de reler o xrandr na checagem de hotplug? So quando um conector mudou no
+        sysfs (e nos 30 s seguintes, enquanto o desktop arruma as telas) ou a cada 30 s de
+        reserva (layout mudado sem hotplug). Sem sysfs: a cada checagem, como antes."""
+        sig = self._drm_status()
+        if sig is None:
+            return True
+        if sig != self.drm_sig:
+            self.drm_sig, self.drm_changed = sig, now
+        return now - self.drm_changed < 30 or now - self.last_xrandr >= 30
 
     # ---- Chromium
     @staticmethod
@@ -1329,11 +1513,13 @@ class Kiosk:
             "--window-size={},{}".format(w, h),
             "--user-data-dir=" + CFG["browser_profile"],
             "--noerrdialogs",
-            "--disable-infobars",
             "--disable-session-crashed-bubble",
             "--no-first-run",
-            "--disable-translate",
             "--disable-features=Translate,TranslateUI",
+            # sem atualizar componentes nem trafego de fundo (Safe Browsing, metricas...): o
+            # barco muitas vezes esta sem internet ou no 4G, e o Pi so mostra uma pagina local
+            "--disable-component-update",
+            "--disable-background-networking",
             "--check-for-update-interval=31536000",
             "--password-store=basic",
             "--overscroll-history-navigation=0",
@@ -1447,11 +1633,13 @@ class Kiosk:
             # TV liga/desliga (hotplug HDMI) muda o layout: a DSI troca de lugar. Reabre.
             if self.geo and not CFG["geometry"] and now - self.last_geo_check >= 3:
                 self.last_geo_check = now
-                g = self._geometry(strict=True)
-                if g and g != self.geo:  # None = a DSI sumiu um instante no hotplug: espera
-                    log.info("kiosk: layout das telas mudou (%s -> %s): reabrindo", self.geo, g)
-                    self._relaunch(now)
-                    return
+                if self._geo_due(now):
+                    self.last_xrandr = now
+                    g = self._geometry(strict=True)
+                    if g and g != self.geo:  # None = a DSI sumiu um instante no hotplug: espera
+                        log.info("kiosk: layout das telas mudou (%s -> %s): reabrindo", self.geo, g)
+                        self._relaunch(now)
+                        return
             # Sem mudar o lugar da DSI, o hotplug pode jogar a janela para a TV: a pagina diz
             # onde esta a cada 2 s. Fora do lugar por 3 s: reabre (no maximo 3 vezes em 10 min).
             self.where_fixes = [t for t in self.where_fixes if now - t < 600]
