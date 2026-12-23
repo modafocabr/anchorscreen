@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # Unit tests for the alarm logic (standard library only):  python3 -m unittest discover -s tests
+import io
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import wave
@@ -331,8 +333,9 @@ class TestWatchdogs(Base):
 
 
 class TestBootGrace(Base):
-    """Fundeado e o Pi liga: o Signal K leva ~40 s para responder. Sem carencia, a sirene de
-    falha tocava antes dele subir. A carencia vale so ate a primeira conexao."""
+    """Fundeado e o Pi liga: o Signal K leva ~45 s para responder. Sem carencia, a sirene de
+    falha tocava antes dele subir. A carencia vale so logo depois do boot (uptime do sistema)
+    e so ate a primeira conexao."""
 
     def setUp(self):
         super().setUp()
@@ -346,9 +349,11 @@ class TestBootGrace(Base):
     def tearDown(self):
         A.CFG["boot_grace_s"] = 90.0
 
-    def booted(self, ago):
-        """Servico que partiu `ago` segundos atras, com a ancora lembrada do disco."""
-        b = A.Anchor()
+    def booted(self, ago, uptime=0.0):
+        """Servico que partiu `ago` segundos atras, com o sistema ligado ha `uptime` s naquele
+        momento (None = sem /proc/uptime), e a ancora lembrada do disco."""
+        with mock.patch.object(A, "system_uptime", return_value=uptime):
+            b = A.Anchor()
         for k in ("start_m", "pos_m", "sk_up_m", "radius_m", "last_save_m"):
             setattr(b, k, getattr(b, k) - ago)
         self.assertIsNotNone(b.anchor)
@@ -402,6 +407,40 @@ class TestBootGrace(Base):
         b = self.booted(0)
         self.assertEqual(self.ids(b, 100), [])
         self.assertEqual(self.ids(b, 181), ["sk_down"])
+
+    def test_grace_counts_from_the_boot_not_from_the_service(self):
+        b = self.booted(0, uptime=11)            # the service starts 11 s after power-on
+        self.assertEqual(self.ids(b, 78), [])
+        self.assertEqual(self.ids(b, 80), ["sk_down"])  # 90 s of uptime
+
+    def test_late_restart_has_no_grace(self):
+        # Restart=always, install.sh or a crash hours after the boot, with Signal K down and the
+        # anchor down: the usual 30 s, not 90
+        b = self.booted(0, uptime=3600)
+        self.assertEqual(self.ids(b, 29), [])
+        self.assertEqual(self.ids(b, 31), ["sk_down"])
+
+    def test_crash_loop_after_boot_never_extends_the_grace(self):
+        # crashing every few seconds right after the boot: each restart gets only what is left
+        b = self.booted(0, uptime=40)
+        self.assertEqual(self.ids(b, 49), [])
+        self.assertEqual(self.ids(b, 51), ["sk_down"])  # still 90 s of uptime
+        b = self.booted(0, uptime=75)
+        self.assertEqual(self.ids(b, 31), ["sk_down"])  # 15 s left: the normal 30 s apply
+
+    def test_no_uptime_no_grace(self):
+        b = self.booted(0, uptime=None)
+        self.assertEqual(self.ids(b, 31), ["sk_down"])
+
+    def test_system_uptime(self):
+        f = os.path.join(self.tmp, "uptime")
+        with open(f, "w") as fh:
+            fh.write("123.45 456.78\n")
+        self.assertEqual(A.system_uptime(f), 123.45)
+        self.assertIsNone(A.system_uptime(os.path.join(self.tmp, "missing")))
+        with open(f, "w") as fh:
+            fh.write("junk")
+        self.assertIsNone(A.system_uptime(f))
 
     def test_grace_never_shortens_the_normal_deadlines(self):
         A.CFG["boot_grace_s"] = 5.0
@@ -479,12 +518,13 @@ class TestPersistence(Base):
     def test_remembers_anchor_across_restart(self):
         self.anchored(radius=42)
         self.a.save(force=True)
-        b = A.Anchor()
+        with mock.patch.object(A, "system_uptime", return_value=3600.0):
+            b = A.Anchor()
         self.assertEqual(b.anchor, (40.9236, 9.5172))
         self.assertEqual(b.max_radius, 42)
-        # restarted without Signal K: after the boot grace it must complain, not stay silent
+        # restarted without Signal K: it must complain, not stay silent
         with b.lock:
-            ids = [c["id"] for c in b.evaluate(b.start_m + A.Anchor.boot_grace() + 1)]
+            ids = [c["id"] for c in b.evaluate(b.start_m + A.CFG["sk_lost_s"] + 1)]
         self.assertEqual(ids, ["sk_down"])
 
     def test_corrupt_state_file(self):
@@ -509,6 +549,31 @@ class TestSounds(unittest.TestCase):
 
 
 
+class FakeAplay:
+    """aplay de mentira: termina na hora com rc/stderr, ou nunca (hang), ou nem com kill (stuck)."""
+
+    def __init__(self, rc=0, err=b"", hang=False, stuck=False):
+        self.rc, self.hang, self.stuck = rc, hang or stuck, stuck
+        self.stderr = io.BytesIO(err)
+        self.killed = False
+        self.returncode = None if self.hang else rc
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+        if not self.stuck:
+            self.returncode = -9
+
+    terminate = kill
+
+    def wait(self, t=None):
+        if self.returncode is None:
+            raise A.subprocess.TimeoutExpired("aplay", t)
+        return self.returncode
+
+
 class TestSoundSelfTest(unittest.TestCase):
     """Autoteste silencioso: "ok" tem que querer dizer que o dispositivo abre, nao so que nada
     falhou ainda. Nada audivel: so o selftest.wav (silencio) passa pelo player."""
@@ -518,25 +583,31 @@ class TestSoundSelfTest(unittest.TestCase):
         self.saved = {k: A.CFG[k] for k in ("sound_dir", "audio_device", "audio_player")}
         A.CFG.update({"sound_dir": self.tmp, "audio_device": "plughw:CARD=Headphones,DEV=0",
                       "audio_player": "aplay-that-does-not-exist"})
-        self.s = A.Sound()
-        self.s.shutdown()           # sem a thread: o teste chama os metodos
-        self.s.thread.join(2)
-        self.s.player, self.s.error = "/usr/bin/aplay", None
+        self.s = self.sound()
         self.calls = []
+
+    def sound(self):
+        s = A.Sound()
+        s.shutdown()                # sem a thread: o teste chama os metodos
+        s.thread.join(2)
+        s.stop_ev.clear()
+        s.thread = threading.current_thread()  # "viva" para o status()
+        s.player, s.fixed_error, s.error = "/usr/bin/aplay", None, None
+        return s
 
     def tearDown(self):
         A.CFG.update(self.saved)
 
-    def fake(self, rc=0, err=b"", hang=False):
-        def run(cmd, **kw):
-            self.calls.append(list(cmd))
-            if hang:
-                raise A.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    def fake(self, **kw):
+        procs = []
 
-            class R:
-                returncode, stderr = rc, err
-            return R()
-        return mock.patch.object(A.subprocess, "run", run)
+        def popen(cmd, **_):
+            self.calls.append(list(cmd))
+            p = FakeAplay(**kw)
+            procs.append(p)
+            return p
+        self.s.popen = popen
+        return procs
 
     def test_selftest_file_is_short_silence(self):
         w = wave.open(A.build_selftest(self.tmp), "rb")
@@ -551,8 +622,8 @@ class TestSoundSelfTest(unittest.TestCase):
     def test_ok_only_after_the_device_really_played(self):
         self.assertIsNone(self.s.status()["verified"])
         self.assertTrue(self.s._selftest_due(A.mono()))
-        with self.fake(rc=0):
-            self.assertTrue(self.s.selftest())
+        self.fake(rc=0)
+        self.assertTrue(self.s.selftest())
         st = self.s.status()
         self.assertEqual((st["ok"], st["verified"], st["error"]), (True, True, None))
         self.assertEqual(self.calls, [["/usr/bin/aplay", "-q", "-D", "plughw:CARD=Headphones,DEV=0",
@@ -561,27 +632,70 @@ class TestSoundSelfTest(unittest.TestCase):
         self.assertFalse(self.s._selftest_due(A.mono() + 3600))  # passed: never again
 
     def test_busy_device_shows_as_no_sound(self):
-        with self.fake(rc=1, err=b"aplay: main:850: audio open error: Device or resource busy"):
-            self.assertFalse(self.s.selftest())
+        self.fake(rc=1, err=b"aplay: main:850: audio open error: Device or resource busy")
+        self.assertFalse(self.s.selftest())
         st = self.s.status()
         self.assertFalse(st["ok"])
         self.assertFalse(st["verified"])
         self.assertIn("Device or resource busy", st["error"])
 
-    def test_hung_device(self):
-        with self.fake(hang=True):
-            self.assertFalse(self.s.selftest())
+    def test_hung_device_is_killed_in_time(self):
+        procs = self.fake(hang=True)
+        t = time.monotonic()
+        self.assertFalse(self.s.selftest())
+        self.assertLess(time.monotonic() - t, A.SELFTEST_TIMEOUT_S + 1)
+        self.assertTrue(procs[0].killed)
         self.assertIn("não terminou", self.s.status()["error"])
 
+    def test_aplay_that_survives_kill_does_not_hold_the_thread(self):
+        procs = self.fake(stuck=True)          # state D: not even SIGKILL ends it
+        t = time.monotonic()
+        self.assertFalse(self.s.selftest())
+        self.assertLess(time.monotonic() - t, A.SELFTEST_TIMEOUT_S + 3)
+        self.assertTrue(procs[0].killed)
+        self.assertFalse(self.s.status()["ok"])
+
+    def test_alarm_during_the_selftest_comes_first(self):
+        procs = self.fake(hang=True)
+        self.s.set("alarm")
+        t = time.monotonic()
+        self.assertIsNone(self.s.selftest())   # interrupted, no verdict
+        self.assertLess(time.monotonic() - t, 0.5)
+        self.assertTrue(procs[0].killed)
+        self.assertIsNone(self.s.status()["verified"])
+        self.assertTrue(self.s.status()["ok"])
+
     def test_failed_selftest_is_retried_then_clears(self):
-        with self.fake(rc=1, err=b"no such device"):
-            self.s.selftest()
+        self.fake(rc=1, err=b"no such device")
+        self.s.selftest()
         t = self.s.selftest_m
         self.assertFalse(self.s._selftest_due(t + A.SELFTEST_RETRY_S - 1))
         self.assertTrue(self.s._selftest_due(t + A.SELFTEST_RETRY_S + 1))
-        with self.fake(rc=0):
-            self.s.selftest()
+        self.fake(rc=0)
+        self.s.selftest()
         self.assertTrue(self.s.status()["ok"])
+
+    def test_selftest_never_hides_missing_alarm_sounds(self):
+        # disco cheio: os WAVs do alarme nao foram gravados, mas 0,2 s de silencio coube
+        with mock.patch.object(A, "build_sounds", side_effect=OSError(28, "No space left on device")):
+            s = A.Sound()
+        s.shutdown()
+        s.thread.join(2)
+        s.stop_ev.clear()
+        s.thread = threading.current_thread()
+        s.player = "/usr/bin/aplay"
+        self.s = s
+        self.assertEqual(s.files, {})
+        self.assertFalse(s._selftest_due(A.mono()))
+        self.fake(rc=0)
+        s.selftest()                           # even if it ran and passed
+        st = s.status()
+        self.assertFalse(st["ok"])
+        self.assertIsNone(st["verified"])
+        self.assertIn("No space left", st["error"])
+        s.files = {"alarm": "x"}               # some sounds missing also counts
+        s.fixed_error = None
+        self.assertFalse(s.status()["ok"])
 
     def test_no_selftest_for_other_players(self):
         self.s.player = "/usr/bin/paplay"

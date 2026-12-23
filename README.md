@@ -32,7 +32,8 @@ installs and runs on its own.
   third-party audio files): a two-tone siren (outside the radius), two short beeps (warning radius) and a falling
   tone (something in the chain failed). **"Testar som"** plays the siren for 5 s. At start-up anchorscreen plays
   0.2 s of silence on the audio device (nothing audible), so a busy or missing device shows up as "Sem som no Pi"
-  right away instead of only when the alarm should ring; while it fails it tries again every minute.
+  right away instead of only when the alarm should ring; while it fails it tries again every minute. Opening the
+  Pi's 3.5 mm output can make a small click on some speakers: check this once a speaker is connected.
 - **Silence** stops the sound until that alarm clears (the boat is back inside the radius). It rings again if it
   gets worse (warning → outside the radius) or if the boat moves another `AS_SILENCE_REARM_M` (15 m) away from
   where it was when silenced, so a boat that keeps dragging doesn't stay quiet all night. A silenced fault (no
@@ -42,9 +43,10 @@ installs and runs on its own.
   when Signal K is unreachable or refuses the token, when the GPS stops sending positions, and when the plugin is
   missing or stops publishing; in that last case anchorscreen checks the radius itself. The grace periods count
   from the last good data, not from the last reconnection, so a Signal K restarting in a loop can't keep it quiet.
-  The only exception is the first connection after anchorscreen starts: Signal K takes about 40 s to answer after
-  the Pi boots, so "no Signal K" and "no GPS" wait up to `AS_BOOT_GRACE_S` (90 s) for it, and the GPS deadline
-  counts from that first connection. After it, the normal deadlines apply.
+  The only exception is right after the Pi boots: Signal K takes about 45 s to answer, so until the first
+  connection "no Signal K" and "no GPS" wait until the system has been up for `AS_BOOT_GRACE_S` (90 s, read from
+  `/proc/uptime`), and the GPS deadline counts from that first connection. A restart of the service later (update,
+  crash) gets no grace, and after the first connection the normal deadlines apply.
 - **Remembers it is anchored** across restarts (`anchorscreen-state.json`). Only an explicit "raised" from Signal K
   (or the page) stops the watch; a Signal K that comes back without the plugin's data is a fault, not a raise.
 - **The phone can ring too**: the **SOM** button in the top bar makes that phone or tablet play the alarm (and
@@ -221,7 +223,7 @@ All optional, see [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_OUT_CONFIRM_S` | `30` | seconds over the radius, with the plugin quiet, before anchorscreen's own check alarms |
 | `AS_SK_LOST_S` | `30` | seconds without Signal K before alarming (anchor down only) |
 | `AS_POS_STALE_S` | `30` | seconds without GPS position before alarming |
-| `AS_BOOT_GRACE_S` | `90` | after a start, until the first Signal K connection: seconds before "no Signal K" or "no GPS" alarms |
+| `AS_BOOT_GRACE_S` | `90` | right after the Pi boots, until the first Signal K connection: "no Signal K" and "no GPS" wait until the system has been up this long (s) |
 | `AS_PLUGIN_STALE_S` | `90` | seconds without the plugin publishing before alarming |
 | `AS_STATE` | `~/anchorscreen/anchorscreen-state.json` | remembered anchor, radius and track |
 | `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | anchor down / alarm ringing, for the backlight script and your own scripts |

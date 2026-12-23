@@ -32,7 +32,8 @@ instala e roda sozinho.
   de áudio de terceiros): sirene de dois tons (fora do raio), dois bipes curtos (raio de aviso) e um tom descendo
   (alguma coisa na cadeia falhou). **"Testar som"** toca a sirene por 5 s. Na partida o anchorscreen toca 0,2 s de
   silêncio no dispositivo de áudio (nada audível), para um dispositivo ocupado ou ausente aparecer como "Sem som no
-  Pi" na hora, e não só quando o alarme precisar tocar; enquanto falhar, tenta de novo a cada minuto.
+  Pi" na hora, e não só quando o alarme precisar tocar; enquanto falhar, tenta de novo a cada minuto. Abrir a saída
+  de 3,5 mm do Pi pode dar um estalinho em alguns alto-falantes: conferir quando houver um ligado.
 - **Silenciar** para o som até o alarme acabar (o barco voltar para dentro do raio). Volta a tocar se piorar (aviso
   → fora do raio) ou se o barco se afastar mais `AS_SILENCE_REARM_M` (15 m) de onde estava ao silenciar, para um
   barco que continua garrando não ficar quieto a noite toda. Uma falha silenciada (sem Signal K, sem GPS, plugin
@@ -41,9 +42,10 @@ instala e roda sozinho.
   quando o Signal K não responde ou recusa o token, quando o GPS para de mandar posição e quando o plugin não existe
   ou para de publicar; nesse último caso o anchorscreen confere o raio sozinho. As carências contam a partir do
   último dado bom, não da última reconexão, então um Signal K reiniciando em loop não consegue calar o alarme.
-  A única exceção é a primeira conexão depois que o anchorscreen parte: o Signal K leva uns 40 s para responder
-  depois do boot do Pi, então "sem Signal K" e "sem GPS" esperam por ele até `AS_BOOT_GRACE_S` (90 s), e o prazo do
-  GPS conta a partir dessa primeira conexão. Depois dela, valem os prazos normais.
+  A única exceção é logo depois do boot do Pi: o Signal K leva uns 45 s para responder, então até a primeira
+  conexão "sem Signal K" e "sem GPS" esperam o sistema completar `AS_BOOT_GRACE_S` (90 s, lido do `/proc/uptime`)
+  ligado, e o prazo do GPS conta a partir dessa primeira conexão. Um reinício do serviço mais tarde (atualização,
+  queda) não ganha carência, e depois da primeira conexão valem os prazos normais.
 - **Lembra que está fundeado** entre reinícios (`anchorscreen-state.json`). Só um "levantou" explícito do Signal K
   (ou da página) encerra a vigia; um Signal K que volta sem os dados do plugin é falha, não levantamento.
 - **O celular também pode tocar**: o botão **SOM** na barra de cima faz aquele celular ou tablet tocar o alarme (e
@@ -220,7 +222,7 @@ Tudo opcional, ver [anchorscreen.env.example](anchorscreen.env.example):
 | `AS_OUT_CONFIRM_S` | `30` | segundos acima do raio, com o plugin quieto, antes da conferência própria alarmar |
 | `AS_SK_LOST_S` | `30` | segundos sem Signal K antes de alarmar (só com âncora no fundo) |
 | `AS_POS_STALE_S` | `30` | segundos sem posição do GPS antes de alarmar |
-| `AS_BOOT_GRACE_S` | `90` | depois da partida, até a primeira conexão com o Signal K: segundos antes de "sem Signal K" ou "sem GPS" alarmar |
+| `AS_BOOT_GRACE_S` | `90` | logo depois do boot do Pi, até a primeira conexão com o Signal K: "sem Signal K" e "sem GPS" esperam o sistema ter este tempo (s) ligado |
 | `AS_PLUGIN_STALE_S` | `90` | segundos sem o plugin publicar antes de alarmar |
 | `AS_STATE` | `~/anchorscreen/anchorscreen-state.json` | âncora, raio e trilha lembrados |
 | `AS_FLAG_ACTIVE` / `AS_FLAG_ALARM` | `/dev/shm/anchor_active` / `/dev/shm/anchor_alarm` | âncora no fundo / alarme tocando, para o script da luz de fundo e scripts seus |

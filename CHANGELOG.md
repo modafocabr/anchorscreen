@@ -10,14 +10,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [0.6.0] - 2026-12-23
 
 ### Fixed
-- False fault alarm after a boot with the anchor down: Signal K takes about 40 s to answer after the Pi boots
+- False fault alarm after a boot with the anchor down: Signal K takes about 45 s to answer after the Pi boots
   (OpenPlotter v4), and "no Signal K" / "no GPS" rang about 40 s after power-on. Until the first Signal K connection
-  after a start they now wait up to `AS_BOOT_GRACE_S` (90 s), and the GPS and plugin deadlines count from that first
-  connection. After it nothing changes: losing Signal K with the anchor down still alarms in 30 s.
+  they now wait until the system has been up for `AS_BOOT_GRACE_S` (90 s, from `/proc/uptime`), and the GPS and
+  plugin deadlines count from that first connection. A restart of the service later (update, crash loop) gets no
+  grace. After the first connection nothing changes: losing Signal K with the anchor down still alarms in 30 s.
 - "Sound ok" now means the audio device really works: a silent self-test at start-up (0.2 s of silence through
   `aplay` on `AS_AUDIO_DEVICE`) catches a busy or missing device and shows "Sem som no Pi". While sound has an
-  error the self-test runs again every minute, so a short-lived "device busy" doesn't stay on screen. `/api/state`
-  has `sound.verified`.
+  error the self-test runs again every minute, so a short-lived "device busy" doesn't stay on screen. The
+  self-test never clears a permanent error (no player, alarm sounds that could not be written), an `aplay` that
+  hangs is killed after 3 s without holding the sound thread, and an alarm that starts during the self-test
+  stops it at once. `/api/state` has `sound.verified`.
 
 ### Changed
 - Lighter on the Pi (OpenPlotter v4 / Bookworm):
