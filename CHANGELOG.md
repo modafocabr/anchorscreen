@@ -7,6 +7,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+### Fixed
+- False fault alarm after a boot with the anchor down: Signal K takes about 40 s to answer after the Pi boots
+  (OpenPlotter v4), and "no Signal K" / "no GPS" rang about 40 s after power-on. Until the first Signal K connection
+  after a start they now wait up to `AS_BOOT_GRACE_S` (90 s), and the GPS and plugin deadlines count from that first
+  connection. After it nothing changes: losing Signal K with the anchor down still alarms in 30 s.
+- "Sound ok" now means the audio device really works: a silent self-test at start-up (0.2 s of silence through
+  `aplay` on `AS_AUDIO_DEVICE`) catches a busy or missing device and shows "Sem som no Pi". While sound has an
+  error the self-test runs again every minute, so a short-lived "device busy" doesn't stay on screen. `/api/state`
+  has `sound.verified`.
+
+### Changed
+- Lighter on the Pi (OpenPlotter v4 / Bookworm):
+  - the map no longer rebuilds the whole SVG on every state: scale rings, radii, track and anchor are redrawn
+    only when they change; each update just moves the boat, the line to the anchor and the end of the track. Theme
+    colours are read once per theme. Same picture as before.
+  - `xrandr --current` (reads the layout X already has instead of probing every output: ~60 ms instead of ~140 ms
+    on a Pi 4), and the TV hotplug check only calls it when a video connector changes in `/sys/class/drm` (or every
+    30 s as a fallback), instead of every 3 s.
+  - Chromium kiosk: `--disable-component-update` and `--disable-background-networking` (no background traffic on a
+    boat that is often offline or on 4G); removed the obsolete `--disable-infobars` and `--disable-translate`
+    (translation stays off with `--disable-features=Translate,TranslateUI`).
+
 ## [0.5.2] - 2026-12-18
 
 ### Security
@@ -115,7 +139,8 @@ First working version, tested against the simulator (not yet on the boat).
 - Signal K and plugin simulator (`tools/sim_signalk.py`) and unit tests.
 - Repository skeleton: English and Portuguese READMEs, MIT license, changelog and pull request template.
 
-[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/modafocabr/anchorscreen/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/modafocabr/anchorscreen/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/modafocabr/anchorscreen/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/modafocabr/anchorscreen/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/modafocabr/anchorscreen/compare/v0.4.0...v0.5.0

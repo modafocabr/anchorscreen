@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 import wave
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import anchorscreen as A  # noqa: E402
@@ -329,6 +330,86 @@ class TestWatchdogs(Base):
         self.assertEqual([(x["id"], x["sound"]) for x in c], [("no_sound", False)])
 
 
+class TestBootGrace(Base):
+    """Fundeado e o Pi liga: o Signal K leva ~40 s para responder. Sem carencia, a sirene de
+    falha tocava antes dele subir. A carencia vale so ate a primeira conexao."""
+
+    def setUp(self):
+        super().setUp()
+        A.CFG["boot_grace_s"] = 90.0
+        A.CFG["sk_lost_s"] = 30.0
+        A.CFG["pos_stale_s"] = 30.0
+        A.CFG["plugin_stale_s"] = 90.0
+        self.anchored(radius=40)
+        self.a.save(force=True)
+
+    def tearDown(self):
+        A.CFG["boot_grace_s"] = 90.0
+
+    def booted(self, ago):
+        """Servico que partiu `ago` segundos atras, com a ancora lembrada do disco."""
+        b = A.Anchor()
+        for k in ("start_m", "pos_m", "sk_up_m", "radius_m", "last_save_m"):
+            setattr(b, k, getattr(b, k) - ago)
+        self.assertIsNotNone(b.anchor)
+        return b
+
+    def ids(self, b, at):
+        with b.lock:
+            return [c["id"] for c in b.evaluate(b.start_m + at)]
+
+    def test_no_alarm_while_signalk_is_still_starting(self):
+        b = self.booted(0)
+        for t in (10, 31, 45, 60, 89):
+            self.assertEqual(self.ids(b, t), [], t)
+        self.assertEqual(self.ids(b, 91), ["sk_down"])
+
+    def test_position_deadline_counts_from_the_first_connection(self):
+        b = self.booted(36)
+        b.on_connect(auth=None, plugin=True)     # Signal K answered 36 s after the start
+        self.assertEqual(self.ids(b, 40), [])
+        self.assertEqual(self.ids(b, 65), [])
+        self.assertEqual(self.ids(b, 67), ["no_pos"])
+
+    def test_normal_boot_with_gps_is_quiet(self):
+        b = self.booted(36)
+        b.on_connect(auth=None, plugin=True)
+        b.on_value("navigation.position", north(10))
+        b.on_value("navigation.anchor.currentRadius", 10)
+        self.assertEqual(self.ids(b, 37), [])
+
+    def test_no_grace_after_the_first_connection(self):
+        b = self.booted(36)
+        b.on_connect(auth=None, plugin=True)
+        b.on_value("navigation.position", north(10))
+        b.on_value("navigation.anchor.currentRadius", 10)
+        b.on_disconnect()                        # lost right after: the usual 30 s again
+        lost = A.mono()
+        with b.lock:
+            self.assertEqual([c["id"] for c in b.evaluate(lost + 29)], [])
+            self.assertEqual([c["id"] for c in b.evaluate(lost + 31)], ["sk_down"])
+
+    def test_late_first_connection_keeps_ringing(self):
+        # Signal K came up only after the grace: "sem Signal K" was already ringing, and the
+        # missing GPS must take over at once, with no quiet gap
+        b = self.booted(120)
+        self.assertEqual(self.ids(b, 119), ["sk_down"])
+        b.on_connect(auth=None, plugin=True)
+        self.assertEqual(self.ids(b, 121), ["no_pos"])
+
+    def test_plugin_watch_waits_for_the_grace_too(self):
+        A.CFG["boot_grace_s"] = 180.0
+        b = self.booted(0)
+        self.assertEqual(self.ids(b, 100), [])
+        self.assertEqual(self.ids(b, 181), ["sk_down"])
+
+    def test_grace_never_shortens_the_normal_deadlines(self):
+        A.CFG["boot_grace_s"] = 5.0
+        b = self.booted(0)
+        self.assertEqual(self.ids(b, 20), [])
+        self.assertEqual(self.ids(b, 31), ["sk_down"])
+
+
 class TestAnchorValues(Base):
     def test_new_drop_forgets_old_radius(self):
         self.anchored(radius=30)
@@ -401,9 +482,9 @@ class TestPersistence(Base):
         b = A.Anchor()
         self.assertEqual(b.anchor, (40.9236, 9.5172))
         self.assertEqual(b.max_radius, 42)
-        # restarted without Signal K: after sk_lost_s it must complain, not stay silent
+        # restarted without Signal K: after the boot grace it must complain, not stay silent
         with b.lock:
-            ids = [c["id"] for c in b.evaluate(A.mono() + A.CFG["sk_lost_s"] + 1)]
+            ids = [c["id"] for c in b.evaluate(b.start_m + A.Anchor.boot_grace() + 1)]
         self.assertEqual(ids, ["sk_down"])
 
     def test_corrupt_state_file(self):
@@ -426,6 +507,85 @@ class TestSounds(unittest.TestCase):
                 w.close()
 
 
+
+
+class TestSoundSelfTest(unittest.TestCase):
+    """Autoteste silencioso: "ok" tem que querer dizer que o dispositivo abre, nao so que nada
+    falhou ainda. Nada audivel: so o selftest.wav (silencio) passa pelo player."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved = {k: A.CFG[k] for k in ("sound_dir", "audio_device", "audio_player")}
+        A.CFG.update({"sound_dir": self.tmp, "audio_device": "plughw:CARD=Headphones,DEV=0",
+                      "audio_player": "aplay-that-does-not-exist"})
+        self.s = A.Sound()
+        self.s.shutdown()           # sem a thread: o teste chama os metodos
+        self.s.thread.join(2)
+        self.s.player, self.s.error = "/usr/bin/aplay", None
+        self.calls = []
+
+    def tearDown(self):
+        A.CFG.update(self.saved)
+
+    def fake(self, rc=0, err=b"", hang=False):
+        def run(cmd, **kw):
+            self.calls.append(list(cmd))
+            if hang:
+                raise A.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+            class R:
+                returncode, stderr = rc, err
+            return R()
+        return mock.patch.object(A.subprocess, "run", run)
+
+    def test_selftest_file_is_short_silence(self):
+        w = wave.open(A.build_selftest(self.tmp), "rb")
+        try:
+            frames = w.readframes(w.getnframes())
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, A.RATE))
+            self.assertAlmostEqual(w.getnframes() / A.RATE, 0.2, places=2)
+            self.assertEqual(frames, b"\x00" * len(frames))
+        finally:
+            w.close()
+
+    def test_ok_only_after_the_device_really_played(self):
+        self.assertIsNone(self.s.status()["verified"])
+        self.assertTrue(self.s._selftest_due(A.mono()))
+        with self.fake(rc=0):
+            self.assertTrue(self.s.selftest())
+        st = self.s.status()
+        self.assertEqual((st["ok"], st["verified"], st["error"]), (True, True, None))
+        self.assertEqual(self.calls, [["/usr/bin/aplay", "-q", "-D", "plughw:CARD=Headphones,DEV=0",
+                                       self.s.selftest_file]])
+        self.assertTrue(self.calls[0][-1].endswith("selftest.wav"))
+        self.assertFalse(self.s._selftest_due(A.mono() + 3600))  # passed: never again
+
+    def test_busy_device_shows_as_no_sound(self):
+        with self.fake(rc=1, err=b"aplay: main:850: audio open error: Device or resource busy"):
+            self.assertFalse(self.s.selftest())
+        st = self.s.status()
+        self.assertFalse(st["ok"])
+        self.assertFalse(st["verified"])
+        self.assertIn("Device or resource busy", st["error"])
+
+    def test_hung_device(self):
+        with self.fake(hang=True):
+            self.assertFalse(self.s.selftest())
+        self.assertIn("não terminou", self.s.status()["error"])
+
+    def test_failed_selftest_is_retried_then_clears(self):
+        with self.fake(rc=1, err=b"no such device"):
+            self.s.selftest()
+        t = self.s.selftest_m
+        self.assertFalse(self.s._selftest_due(t + A.SELFTEST_RETRY_S - 1))
+        self.assertTrue(self.s._selftest_due(t + A.SELFTEST_RETRY_S + 1))
+        with self.fake(rc=0):
+            self.s.selftest()
+        self.assertTrue(self.s.status()["ok"])
+
+    def test_no_selftest_for_other_players(self):
+        self.s.player = "/usr/bin/paplay"
+        self.assertFalse(self.s._selftest_due(A.mono()))
 
 
 class InstallTest(unittest.TestCase):
@@ -544,7 +704,7 @@ class TestKiosk(Base):
         self.step(n=5)
         for c in self.calls:
             if c[0] == "xrandr":
-                self.assertEqual(c, ["xrandr", "--listmonitors"])
+                self.assertEqual(c, ["xrandr", "--current", "--listmonitors"])
 
     def test_opens_full_screen_on_the_dsi_when_anchored(self):
         self.step()
@@ -686,6 +846,39 @@ class TestKiosk(Base):
         self.step(n=4)
         self.assertEqual(len(self.launched), 2)
         self.assertIn("--window-position=0,0", self.launched[1][0])
+
+    def xrandr_reads(self):
+        return sum(1 for c in self.calls if c[0] == "xrandr")
+
+    def drm(self, hdmi):
+        d = os.path.join(self.tmp, "drm")
+        for name, st in (("card1-HDMI-A-2", hdmi), ("card1-DSI-1", "connected")):
+            os.makedirs(os.path.join(d, name), exist_ok=True)
+            with open(os.path.join(d, name, "status"), "w") as f:
+                f.write(st + "\n")
+        self.k.drm_glob = os.path.join(d, "card*-*", "status")
+
+    def test_xrandr_only_when_a_connector_changes(self):
+        self.drm("connected")
+        self.anchored()
+        self.step()
+        self.step(n=40)                           # settle, then quiet
+        before = self.xrandr_reads()
+        self.step(n=15)                           # nothing changed: no xrandr (fallback is 30 s)
+        self.assertEqual(self.xrandr_reads(), before)
+        self.drm("disconnected")                  # TV off
+        self.xrandr = XRANDR_DSI_ONLY
+        self.step(n=4)
+        self.assertEqual(len(self.launched), 2)
+        self.assertIn("--window-position=0,0", self.launched[1][0])
+
+    def test_xrandr_fallback_every_30_s(self):
+        self.drm("connected")
+        self.anchored()
+        self.step(n=40)
+        self.xrandr = XRANDR_DSI_ONLY             # layout changed without a hotplug event
+        self.step(n=33)
+        self.assertEqual(len(self.launched), 2)
 
     def test_window_thrown_to_the_tv_is_reopened(self):
         self.anchored()
